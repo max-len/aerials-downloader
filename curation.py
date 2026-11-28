@@ -1,0 +1,593 @@
+import hashlib
+import json
+import mimetypes
+import os
+import secrets
+import tempfile
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+import requests
+import truststore
+
+
+FOUR_K_URL_KEY = "url-4K-SDR-240FPS"
+MAX_PREVIEW_IMAGE_BYTES = 8 * 1024 * 1024
+PREVIEW_CACHE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+
+
+def data_directory():
+    home = Path.home()
+    sudo_user = os.environ.get("SUDO_USER")
+    if os.geteuid() == 0 and sudo_user:
+        import pwd
+
+        home = Path(pwd.getpwnam(sudo_user).pw_dir)
+    return home / "Library" / "Application Support" / "aerials-downloader"
+
+
+def selection_path():
+    return data_directory() / "selection.json"
+
+
+def library_directory():
+    return data_directory() / "library"
+
+
+def selection_state_path():
+    return data_directory() / "sync-state.json"
+
+
+def _display_name(value, prefix):
+    return value.replace(prefix, "") if isinstance(value, str) else ""
+
+
+def _preview_cache_path(url):
+    extension = Path(urlparse(url).path).suffix.lower()
+    if extension not in {".jpg", ".jpeg", ".png", ".webp"}:
+        extension = ".img"
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    return data_directory() / "previews" / f"{digest}{extension}"
+
+
+def _load_preview_image(url):
+    cache_path = _preview_cache_path(url)
+    if cache_path.is_file():
+        try:
+            cache_age = time.time() - cache_path.stat().st_mtime
+        except OSError:
+            cache_age = PREVIEW_CACHE_MAX_AGE_SECONDS
+        if cache_age < PREVIEW_CACHE_MAX_AGE_SECONDS:
+            content = cache_path.read_bytes()
+            if len(content) > MAX_PREVIEW_IMAGE_BYTES:
+                raise ValueError(f"Cached preview image is too large: {cache_path}")
+            return content, mimetypes.guess_type(cache_path.name)[0] or "image/png"
+
+    response = requests.get(url, timeout=(5, 30))
+    response.raise_for_status()
+    content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
+    if not content_type.startswith("image/"):
+        raise ValueError(f"Preview URL returned non-image content: {content_type}")
+    content = response.content
+    if len(content) > MAX_PREVIEW_IMAGE_BYTES:
+        raise ValueError(f"Preview image is too large: {url}")
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_path = tempfile.mkstemp(
+        prefix=f".{cache_path.name}.", dir=cache_path.parent
+    )
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary_path, cache_path)
+    except Exception:
+        os.unlink(temporary_path)
+        raise
+    return content, content_type
+
+
+def get_gallery_assets(data):
+    categories = {}
+    subcategories = {}
+    for category in data.get("categories", []):
+        category_id = category.get("id")
+        if category_id:
+            categories[category_id] = _display_name(
+                category.get("localizedNameKey"), "AerialCategory"
+            )
+        for subcategory in category.get("subcategories", []):
+            subcategory_id = subcategory.get("id")
+            if subcategory_id:
+                subcategories[subcategory_id] = _display_name(
+                    subcategory.get("localizedNameKey"), "AerialSubcategory"
+                )
+
+    gallery_assets = []
+    seen_ids = set()
+    for asset in data.get("assets", []):
+        asset_id = asset.get("id")
+        if not isinstance(asset_id, str) or asset_id in seen_ids:
+            continue
+        seen_ids.add(asset_id)
+
+        asset_categories = [
+            categories[category_id]
+            for category_id in asset.get("categories", [])
+            if category_id in categories
+        ]
+        asset_subcategories = [
+            subcategories[subcategory_id]
+            for subcategory_id in asset.get("subcategories", [])
+            if subcategory_id in subcategories
+        ]
+        preview_image = asset.get("previewImage")
+        if not isinstance(preview_image, str) or not preview_image.startswith("https://"):
+            preview_image = None
+        preview_url = next(
+            (
+                value
+                for key, value in asset.items()
+                if key.startswith("url-")
+                and ("1080" in key or "720" in key)
+                and isinstance(value, str)
+                and value.startswith("https://")
+            ),
+            None,
+        )
+        if preview_url is None:
+            preview_url = asset.get(FOUR_K_URL_KEY)
+        if not isinstance(preview_url, str) or not preview_url.startswith("https://"):
+            preview_url = None
+
+        gallery_assets.append(
+            {
+                "id": asset_id,
+                "name": asset.get("accessibilityLabel")
+                or asset.get("localizedNameKey")
+                or asset_id,
+                "categories": asset_categories,
+                "subcategories": asset_subcategories,
+                "preview_image": preview_image,
+                "preview_url": preview_url,
+                "downloadable": bool(asset.get(FOUR_K_URL_KEY)),
+            }
+        )
+    return gallery_assets
+
+
+def load_selected_ids(path, gallery_assets):
+    if not path.exists():
+        return {
+            asset["id"] for asset in gallery_assets if asset["downloadable"]
+        }
+
+    selected_ids = read_selection_ids(path)
+    valid_ids = {
+        asset["id"] for asset in gallery_assets if asset["downloadable"]
+    }
+    return selected_ids & valid_ids
+
+
+def read_selection_ids(path):
+    with path.open(encoding="utf-8") as file:
+        selection = json.load(file)
+    if not isinstance(selection, dict):
+        raise ValueError(f"Invalid selection file: {path}")
+    selected_ids = selection.get("selected_ids")
+    if selection.get("version") != 1 or not isinstance(selected_ids, list):
+        raise ValueError(f"Invalid selection file: {path}")
+    if any(not isinstance(asset_id, str) for asset_id in selected_ids):
+        raise ValueError(f"Invalid selection file: {path}")
+    return set(selected_ids)
+
+
+def save_selection(path, selected_ids):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_path = tempfile.mkstemp(
+        prefix=f".{path.name}.", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(
+                {"version": 1, "selected_ids": sorted(selected_ids)},
+                file,
+                indent=2,
+            )
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary_path, path)
+    except Exception:
+        os.unlink(temporary_path)
+        raise
+
+
+def load_sync_state(path):
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as file:
+        state = json.load(file)
+    if (
+        not isinstance(state, dict)
+        or state.get("version") != 1
+        or not isinstance(state.get("files"), dict)
+        or any(not isinstance(record, dict) for record in state["files"].values())
+    ):
+        raise ValueError(f"Invalid sync state file: {path}")
+    return state["files"]
+
+
+def save_sync_state(path, files):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_path = tempfile.mkstemp(
+        prefix=f".{path.name}.", dir=path.parent
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump({"version": 1, "files": files}, file, indent=2)
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary_path, path)
+    except Exception:
+        os.unlink(temporary_path)
+        raise
+
+
+def _gallery_html(assets, selected_ids, token):
+    browser_assets = []
+    for asset in assets:
+        browser_asset = {
+            key: value for key, value in asset.items() if key != "preview_image"
+        }
+        browser_asset["has_preview_image"] = bool(asset["preview_image"])
+        browser_assets.append(browser_asset)
+    assets_json = json.dumps(browser_assets, ensure_ascii=False)
+    assets_json = (
+        assets_json.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
+    token_json = json.dumps(token)
+    return (
+        """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Choose your aerials</title>
+<style>
+:root { color-scheme: light dark; font: 15px system-ui, sans-serif; }
+body { margin: 0; background: Canvas; color: CanvasText; }
+header { position: sticky; top: 0; z-index: 2; padding: 1rem 1.5rem;
+  background: Canvas; border-bottom: 1px solid #8886; }
+h1 { margin: 0 0 .4rem; font-size: 1.35rem; }
+.hint { margin: 0 0 .8rem; color: GrayText; }
+.filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+input, select, button { font: inherit; padding: .5rem; }
+#search { min-width: 16rem; flex: 1; }
+#count { margin-left: auto; font-weight: 600; }
+#status { min-height: 1.4em; margin-top: .5rem; }
+main { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 1rem; padding: 1rem 1.5rem; }
+article { overflow: hidden; border: 1px solid #8886; border-radius: .6rem; }
+article.selected { border-color: #0a84ff; box-shadow: 0 0 0 1px #0a84ff; }
+.preview { aspect-ratio: 16 / 9; background: #222; display: grid; place-items: center; }
+.preview img, .preview video { width: 100%; height: 100%; object-fit: cover; }
+.preview button { color: white; background: #333; border: 1px solid #777;
+  border-radius: .4rem; }
+.details { padding: .75rem; }
+article.selected .details { background: #0a84ff; color: white; }
+.title { margin: 0 0 .3rem; padding: .5rem .65rem; border-radius: .35rem;
+  font-weight: 650; }
+.meta { color: GrayText; font-size: .82rem; overflow-wrap: anywhere; }
+article.selected .meta { color: rgba(255, 255, 255, .85); }
+.choose { display: flex; gap: .5rem; align-items: flex-start; margin-top: .7rem; }
+.choose input { margin-top: .1rem; }
+.unavailable { color: #b66; }
+article.selected .unavailable { color: white; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Choose your aerials</h1>
+  <p class="hint">Preview images appear automatically. Save the videos you want
+  in your shuffle; saving only changes your selection and does not sync files.</p>
+  <div class="filters">
+    <input id="search" type="search" placeholder="Search name or ID">
+    <select id="category"><option value="">All categories</option></select>
+    <select id="selection-filter" aria-label="Filter by selection">
+      <option value="all">All selection statuses</option>
+      <option value="selected">Selected only</option>
+      <option value="unselected">Unselected only</option>
+    </select>
+    <button id="select-visible" type="button">Select visible</button>
+    <button id="clear-visible" type="button">Deselect visible</button>
+    <span id="count"></span>
+    <button id="save" type="button">Save selection</button>
+  </div>
+  <div id="status" role="status"></div>
+</header>
+<main id="gallery"></main>
+<script id="asset-data" type="application/json">__ASSETS_JSON__</script>
+<script>
+const assets = JSON.parse(document.getElementById("asset-data").textContent);
+const token = __TOKEN__;
+const selected = new Set(__SELECTED__);
+const gallery = document.getElementById("gallery");
+const search = document.getElementById("search");
+const category = document.getElementById("category");
+const selectionFilter = document.getElementById("selection-filter");
+const count = document.getElementById("count");
+const status = document.getElementById("status");
+
+for (const name of [...new Set(assets.flatMap(item => item.categories))].sort()) {
+  const option = document.createElement("option");
+  option.value = name;
+  option.textContent = name;
+  category.append(option);
+}
+
+function visibleAssets() {
+  const query = search.value.trim().toLowerCase();
+  return assets.filter(item => {
+    const matchesText = !query ||
+      item.name.toLowerCase().includes(query) ||
+      item.id.toLowerCase().includes(query) ||
+      item.categories.join(" ").toLowerCase().includes(query) ||
+      item.subcategories.join(" ").toLowerCase().includes(query);
+    const matchesCategory = !category.value ||
+      item.categories.includes(category.value);
+    const matchesSelection =
+      selectionFilter.value === "all" ||
+      (selectionFilter.value === "selected" && selected.has(item.id)) ||
+      (selectionFilter.value === "unselected" && !selected.has(item.id));
+    return matchesText && matchesCategory && matchesSelection;
+  });
+}
+
+function render() {
+  gallery.replaceChildren();
+  for (const item of visibleAssets()) {
+    const card = document.createElement("article");
+    card.classList.toggle("selected", selected.has(item.id));
+    const preview = document.createElement("div");
+    preview.className = "preview";
+    if (item.has_preview_image) {
+      const image = document.createElement("img");
+      image.src = `/preview/${encodeURIComponent(item.id)}`;
+      image.alt = `Preview of ${item.name}`;
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.addEventListener("error", () => {
+        const unavailable = document.createElement("span");
+        unavailable.textContent = "Preview image unavailable";
+        preview.replaceChildren(unavailable);
+      }, { once: true });
+      preview.append(image);
+    } else if (item.preview_url) {
+      const play = document.createElement("button");
+      play.type = "button";
+      play.textContent = "Load video preview";
+      play.addEventListener("click", () => {
+        const video = document.createElement("video");
+        video.controls = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "none";
+        video.src = item.preview_url;
+        preview.replaceChildren(video);
+        video.play().catch(() => {
+          status.textContent = "Preview could not be played.";
+        });
+      });
+      preview.append(play);
+    } else {
+      const unavailable = document.createElement("span");
+      unavailable.textContent = "No preview available";
+      preview.append(unavailable);
+    }
+
+    const details = document.createElement("div");
+    details.className = "details";
+    const title = document.createElement("p");
+    title.className = "title";
+    title.textContent = item.name;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = `${item.categories.join(", ") || "Uncategorized"} · ${item.id}`;
+    const label = document.createElement("label");
+    label.className = "choose";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = selected.has(item.id);
+    checkbox.disabled = !item.downloadable;
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) selected.add(item.id);
+      else selected.delete(item.id);
+      card.classList.toggle("selected", checkbox.checked);
+      if (
+        (selectionFilter.value === "selected" && !checkbox.checked) ||
+        (selectionFilter.value === "unselected" && checkbox.checked)
+      ) {
+        card.remove();
+      }
+      updateCount();
+    });
+    const text = document.createElement("span");
+    text.textContent = item.downloadable
+      ? "Include in shuffle"
+      : "4K download unavailable";
+    if (!item.downloadable) text.className = "unavailable";
+    label.append(checkbox, text);
+    details.append(title, meta, label);
+    card.append(preview, details);
+    gallery.append(card);
+  }
+  updateCount();
+}
+
+function updateCount() {
+  count.textContent = `${selected.size} selected`;
+}
+
+search.addEventListener("input", render);
+category.addEventListener("change", render);
+selectionFilter.addEventListener("change", render);
+document.getElementById("select-visible").addEventListener("click", () => {
+  for (const item of visibleAssets()) if (item.downloadable) selected.add(item.id);
+  render();
+});
+document.getElementById("clear-visible").addEventListener("click", () => {
+  for (const item of visibleAssets()) selected.delete(item.id);
+  render();
+});
+document.getElementById("save").addEventListener("click", async () => {
+  status.textContent = "Saving…";
+  try {
+    const response = await fetch("/save", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Curation-Token": token},
+      body: JSON.stringify({selected_ids: [...selected]})
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Could not save selection.");
+    status.textContent = `${result.count} videos saved. You can close this tab and run sync.`;
+    document.getElementById("save").disabled = true;
+  } catch (error) {
+    status.textContent = error.message;
+  }
+});
+render();
+</script>
+</body>
+</html>"""
+        .replace("__ASSETS_JSON__", assets_json)
+        .replace("__TOKEN__", token_json)
+        .replace("__SELECTED__", json.dumps(sorted(selected_ids)))
+    )
+
+
+def open_gallery(data):
+    assets = get_gallery_assets(data)
+    if not assets:
+        raise ValueError("The manifest contains no aerial assets.")
+    if not any(asset["downloadable"] for asset in assets):
+        raise ValueError("The manifest contains no downloadable 4K aerials.")
+
+    path = selection_path()
+    selected_ids = load_selected_ids(path, assets)
+
+    token = secrets.token_urlsafe(24)
+    saved = threading.Event()
+    assets_by_id = {asset["id"]: asset for asset in assets}
+    truststore.inject_into_ssl()
+
+    class GalleryHandler(BaseHTTPRequestHandler):
+        def _respond(self, status_code, body, content_type="application/json"):
+            encoded = body.encode("utf-8") if isinstance(body, str) else body
+            self.send_response(status_code)
+            self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def do_GET(self):
+            if self.headers.get("Host") not in {
+                f"127.0.0.1:{self.server.server_port}",
+                f"localhost:{self.server.server_port}",
+            }:
+                self._respond(403, '{"error":"Request not authorized."}')
+                return
+            request_path = urlparse(self.path).path
+            if request_path == "/":
+                page = _gallery_html(assets, selected_ids, token)
+                self._respond(200, page, "text/html")
+                return
+            if request_path.startswith("/preview/"):
+                asset_id = unquote(request_path.removeprefix("/preview/"))
+                asset = assets_by_id.get(asset_id)
+                if not asset or not asset["preview_image"]:
+                    self._respond(404, '{"error":"Preview image not found."}')
+                    return
+                try:
+                    image, content_type = _load_preview_image(
+                        asset["preview_image"]
+                    )
+                except (OSError, requests.RequestException, ValueError) as error:
+                    print(f"Could not load preview image for {asset_id}: {error}")
+                    self._respond(
+                        502,
+                        '{"error":"Could not load preview image."}',
+                    )
+                    return
+                self._respond(200, image, content_type)
+                return
+            self._respond(404, '{"error":"Not found."}')
+
+        def do_POST(self):
+            if (
+                urlparse(self.path).path != "/save"
+                or self.headers.get("Host")
+                not in {
+                    f"127.0.0.1:{self.server.server_port}",
+                    f"localhost:{self.server.server_port}",
+                }
+                or not secrets.compare_digest(
+                    self.headers.get("X-Curation-Token", ""), token
+                )
+            ):
+                self._respond(403, '{"error":"Request not authorized."}')
+                return
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+                if content_length <= 0 or content_length > 1_000_000:
+                    raise ValueError("Invalid selection request size.")
+                payload = json.loads(self.rfile.read(content_length))
+                if not isinstance(payload, dict):
+                    raise ValueError("Selection request must be a JSON object.")
+                requested_ids = payload.get("selected_ids")
+                valid_ids = {
+                    asset["id"] for asset in assets if asset["downloadable"]
+                }
+                if (
+                    not isinstance(requested_ids, list)
+                    or any(not isinstance(asset_id, str) for asset_id in requested_ids)
+                    or not set(requested_ids).issubset(valid_ids)
+                ):
+                    raise ValueError("Selection contains invalid aerial IDs.")
+                if not requested_ids:
+                    raise ValueError("Select at least one aerial.")
+                save_selection(path, set(requested_ids))
+            except (ValueError, json.JSONDecodeError) as error:
+                self._respond(400, json.dumps({"error": str(error)}))
+                return
+            self._respond(
+                200,
+                json.dumps({"count": len(set(requested_ids))}),
+            )
+            saved.set()
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), GalleryHandler)
+    server.timeout = 0.5
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"Opening the local aerial selection gallery: {url}")
+    if not webbrowser.open(url):
+        print("Open the URL above in your browser.")
+    try:
+        while not saved.is_set():
+            server.handle_request()
+    except KeyboardInterrupt:
+        print("\nSelection was not changed.")
+    finally:
+        server.server_close()

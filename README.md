@@ -30,6 +30,36 @@ Note (Tahoe 26+): after the download finishes, close and reopen System Settings 
 
 Note: TLS certificates are verified against your operating system's trust store (via [truststore](https://pypi.org/project/truststore/)), so downloads work behind corporate/VPN TLS-inspection proxies whose root CA is in your system keychain.
 
+## Curate your shuffle
+
+Open a local gallery to preview videos and save the IDs you want included:
+
+```sh
+uv run app.py --curate
+```
+
+The gallery starts with downloadable aerials selected. It shows Apple's preview
+image for each aerial automatically and caches images locally after the first
+load. Cached preview images are refreshed after seven days. Use search,
+category, and selection-status filters to narrow the gallery, then use
+checkboxes to adjust your selection.
+Your selection is saved under
+`~/Library/Application Support/aerials-downloader/selection.json`.
+
+Apply or restore that selection whenever macOS changes its aerial files:
+
+- **Tahoe (macOS 26+) or newer:** `uv run app.py --sync`
+- **Legacy macOS:** `sudo .venv/bin/python app.py --sync`
+
+Sync downloads selected videos into a private library, then installs APFS
+clones in macOS's aerial folder: selected IDs get their own videos, and
+unselected 4K IDs get clones of randomly chosen selected videos. This keeps
+using the built-in shuffle while preventing unwanted videos from playing.
+Clones initially share disk blocks; macOS modifications can make them use more
+space. macOS may still replace these files, so run sync again to restore the
+selection and mappings. The first run asks for confirmation; add `--yes` to
+`--sync` to skip it.
+
 ## screenshot
 ![Alt text](/aerials-downloader.png?raw=true "aerials-downloader")
 

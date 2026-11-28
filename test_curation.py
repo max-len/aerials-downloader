@@ -1,0 +1,277 @@
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import app
+import curation
+
+
+class CurationTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest = {
+            "categories": [
+                {
+                    "id": "earth",
+                    "localizedNameKey": "AerialCategoryEarth",
+                    "subcategories": [
+                        {
+                            "id": "space",
+                            "localizedNameKey": "AerialSubcategorySpace",
+                        }
+                    ],
+                }
+            ],
+            "assets": [
+                {
+                    "id": "aerial-1",
+                    "accessibilityLabel": "Night sky",
+                    "localizedNameKey": "NightSky",
+                    "categories": ["earth"],
+                    "subcategories": ["space"],
+                    "previewImage": "https://example.test/night-sky.jpg",
+                    "url-1080-SDR": "https://example.test/preview.mov",
+                    "url-4K-SDR-240FPS": "https://example.test/full.mov",
+                },
+                {
+                    "id": "aerial-2",
+                    "accessibilityLabel": "Unavailable",
+                    "categories": ["earth"],
+                    "subcategories": [],
+                },
+                {
+                    "id": "aerial-1",
+                    "accessibilityLabel": "Duplicate",
+                    "categories": [],
+                    "subcategories": [],
+                },
+            ],
+        }
+
+    def test_gallery_assets_use_labels_categories_preview_and_unique_ids(self):
+        assets = curation.get_gallery_assets(self.manifest)
+
+        self.assertEqual(len(assets), 2)
+        self.assertEqual(assets[0]["name"], "Night sky")
+        self.assertEqual(assets[0]["categories"], ["Earth"])
+        self.assertEqual(assets[0]["subcategories"], ["Space"])
+        self.assertEqual(
+            assets[0]["preview_image"],
+            "https://example.test/night-sky.jpg",
+        )
+        self.assertEqual(
+            assets[0]["preview_url"], "https://example.test/preview.mov"
+        )
+        self.assertTrue(assets[0]["downloadable"])
+        self.assertFalse(assets[1]["downloadable"])
+
+    def test_gallery_uses_local_cached_image_route(self):
+        assets = curation.get_gallery_assets(self.manifest)
+
+        page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
+
+        self.assertIn("item.has_preview_image", page)
+        self.assertIn("`/preview/${encodeURIComponent(item.id)}`", page)
+        self.assertNotIn("https://example.test/night-sky.jpg", page)
+
+    def test_gallery_has_selected_and_unselected_filters(self):
+        assets = curation.get_gallery_assets(self.manifest)
+
+        page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
+
+        self.assertIn('id="selection-filter"', page)
+        self.assertIn('<option value="selected">Selected only</option>', page)
+        self.assertIn('<option value="unselected">Unselected only</option>', page)
+        self.assertIn('selectionFilter.addEventListener("change", render)', page)
+
+    def test_preview_images_are_cached_after_first_fetch(self):
+        class FakeResponse:
+            headers = {"Content-Type": "image/png"}
+            content = b"fake png data"
+
+            def raise_for_status(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                mock.patch.object(
+                    curation, "data_directory", return_value=Path(directory)
+                ),
+                mock.patch.object(
+                    curation.requests,
+                    "get",
+                    return_value=FakeResponse(),
+                ) as get,
+            ):
+                first = curation._load_preview_image(
+                    "https://example.test/preview.png"
+                )
+                second = curation._load_preview_image(
+                    "https://example.test/preview.png"
+                )
+
+        self.assertEqual(first, (b"fake png data", "image/png"))
+        self.assertEqual(second, first)
+        get.assert_called_once_with(
+            "https://example.test/preview.png", timeout=(5, 30)
+        )
+
+    def test_preview_images_are_refetched_after_one_week(self):
+        class FakeResponse:
+            headers = {"Content-Type": "image/png"}
+            content = b"refreshed png data"
+
+            def raise_for_status(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                mock.patch.object(
+                    curation, "data_directory", return_value=Path(directory)
+                ),
+                mock.patch.object(
+                    curation.requests,
+                    "get",
+                    return_value=FakeResponse(),
+                ) as get,
+            ):
+                cache_path = curation._preview_cache_path(
+                    "https://example.test/preview.png"
+                )
+                cache_path.parent.mkdir(parents=True)
+                cache_path.write_bytes(b"old png data")
+                stale_time = time.time() - curation.PREVIEW_CACHE_MAX_AGE_SECONDS - 1
+                os.utime(cache_path, (stale_time, stale_time))
+
+                first = curation._load_preview_image(
+                    "https://example.test/preview.png"
+                )
+                second = curation._load_preview_image(
+                    "https://example.test/preview.png"
+                )
+
+        self.assertEqual(first, (b"refreshed png data", "image/png"))
+        self.assertEqual(second, first)
+        get.assert_called_once_with(
+            "https://example.test/preview.png", timeout=(5, 30)
+        )
+
+    def test_selection_persists_ids_and_ignores_removed_assets(self):
+        assets = curation.get_gallery_assets(self.manifest)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "selection.json"
+            self.assertEqual(
+                curation.load_selected_ids(path, assets), {"aerial-1"}
+            )
+            curation.save_selection(path, {"aerial-1", "removed-id"})
+
+            self.assertEqual(
+                curation.load_selected_ids(path, assets), {"aerial-1"}
+            )
+            self.assertEqual(
+                curation.read_selection_ids(path), {"aerial-1", "removed-id"}
+            )
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8"))["version"], 1
+            )
+
+    def test_sync_state_round_trips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sync-state.json"
+            state = {
+                "aerial-1": {
+                    "source_id": "aerial-2",
+                    "size": 42,
+                    "mtime_ns": 123,
+                }
+            }
+
+            curation.save_sync_state(path, state)
+
+            self.assertEqual(curation.load_sync_state(path), state)
+
+    def test_apfs_clone_is_independent_and_detects_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.mov"
+            destination = Path(directory) / "managed.mov"
+            source.write_bytes(b"selected aerial")
+
+            app._copy_with_apfs_clone(str(source), str(destination))
+
+            self.assertEqual(destination.read_bytes(), source.read_bytes())
+            stat = destination.stat()
+            state = {
+                "source_id": "aerial-1",
+                "size": stat.st_size,
+                "inode": stat.st_ino,
+                "mtime_ns": stat.st_mtime_ns,
+            }
+            self.assertTrue(app._file_matches_state(destination, state, "aerial-1"))
+            destination.write_bytes(b"replacement data")
+            os.utime(
+                destination,
+                ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000),
+            )
+            self.assertFalse(app._file_matches_state(destination, state, "aerial-1"))
+
+    def test_sync_restores_selected_videos_and_replaces_excluded_slots(self):
+        manifest = {
+            "categories": [],
+            "assets": [
+                {
+                    "id": asset_id,
+                    "accessibilityLabel": asset_id,
+                    "categories": [],
+                    "subcategories": [],
+                    "url-4K-SDR-240FPS": f"https://example.test/{asset_id}.mov",
+                }
+                for asset_id in ("selected", "excluded-a", "excluded-b")
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selection_path = root / "selection.json"
+            library = root / "library"
+            managed = root / "managed"
+            state_path = root / "sync-state.json"
+            curation.save_selection(selection_path, {"selected"})
+
+            def fake_download(assets, destination_directory=None):
+                destination = Path(destination_directory)
+                destination.mkdir(parents=True, exist_ok=True)
+                for asset in assets:
+                    (destination / f"{asset['id']}.mov").write_bytes(
+                        asset["id"].encode()
+                    )
+                return []
+
+            with (
+                mock.patch.object(curation, "selection_path", return_value=selection_path),
+                mock.patch.object(curation, "library_directory", return_value=library),
+                mock.patch.object(curation, "selection_state_path", return_value=state_path),
+                mock.patch.object(app, "AERIAL_FOLDER_PATH", str(managed)),
+                mock.patch.object(app, "IS_LEGACY", False),
+                mock.patch.object(app, "start_download_of_aerials_list", side_effect=fake_download),
+            ):
+                self.assertTrue(app.sync_curated_aerials(manifest, assume_yes=True))
+                selected_data = (managed / "selected.mov").read_bytes()
+                self.assertEqual(selected_data, b"selected")
+                self.assertEqual((managed / "excluded-a.mov").read_bytes(), selected_data)
+                self.assertEqual((managed / "excluded-b.mov").read_bytes(), selected_data)
+
+                saved_state = curation.load_sync_state(state_path)
+                self.assertEqual(saved_state["excluded-a"]["source_id"], "selected")
+                os.unlink(managed / "excluded-a.mov")
+                self.assertTrue(app.sync_curated_aerials(manifest, assume_yes=True))
+                self.assertEqual((managed / "excluded-a.mov").read_bytes(), selected_data)
+                self.assertEqual(
+                    curation.load_sync_state(state_path)["excluded-a"]["source_id"],
+                    "selected",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
