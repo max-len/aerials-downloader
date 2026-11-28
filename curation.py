@@ -284,9 +284,10 @@ input, select, button { font: inherit; padding: .5rem; }
 #status { min-height: 1.4em; margin-top: .5rem; }
 main { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 1rem; padding: 1rem 1.5rem; }
-article { overflow: hidden; border: 1px solid #8886; border-radius: .6rem; }
+article { display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid #8886; border-radius: .6rem; }
 article.selected { border-color: #0a84ff; box-shadow: 0 0 0 1px #0a84ff; }
-.preview { position: relative; aspect-ratio: 16 / 9; background: #222;
+.preview { position: relative; flex: 0 0 auto; aspect-ratio: 16 / 9; background: #222;
   display: grid; place-items: center; }
 .preview img, .preview video { width: 100%; height: 100%; object-fit: cover; }
 .preview button { color: white; background: #333; border: 1px solid #777;
@@ -301,7 +302,7 @@ article.selected { border-color: #0a84ff; box-shadow: 0 0 0 1px #0a84ff; }
   border: 0; border-radius: 50%; background: #0009; }
 .preview .preview-trigger:not(.has-image) { width: auto; height: auto; }
 .preview .preview-trigger.has-image::after { content: "▶"; color: white; }
-.details { display: block; padding: .75rem; }
+.details { display: block; flex: 1; padding: .75rem; }
 .details.clickable { cursor: pointer; }
 article.selected .details { background: #0a84ff; color: white; }
 .title { display: block; margin: 0 0 .3rem; padding: .5rem .65rem;

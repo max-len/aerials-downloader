@@ -88,6 +88,17 @@ class CurationTests(unittest.TestCase):
         )
         self.assertIn('metadata.join(" · ")', page)
 
+    def test_gallery_details_fill_each_card_height(self):
+        assets = curation.get_gallery_assets(self.manifest)
+
+        page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
+
+        self.assertIn(
+            "article { display: flex; flex-direction: column;",
+            page,
+        )
+        self.assertIn(".details { display: block; flex: 1;", page)
+
     def test_command_f_focuses_gallery_search(self):
         assets = curation.get_gallery_assets(self.manifest)
 
