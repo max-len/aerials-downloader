@@ -43,7 +43,9 @@ image for each aerial automatically and caches images locally after the first
 load. Cached preview images are refreshed after seven days. Use search,
 category, and selection-status filters to narrow the gallery. Click a preview
 image or card details to toggle selection; the centered play button starts the
-video. Cards show available categories and subcategories alongside each ID.
+video. Cards show available categories, subcategories, IDs, and full-video
+sizes. Sizes are looked up from Apple for selected aerials and as other cards
+come into view; the selected count displays their combined size.
 The 720p or 1080p video is used when available; otherwise the 4K video is used.
 Video loading starts only after clicking play.
 Your selection is saved under

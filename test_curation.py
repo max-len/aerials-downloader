@@ -65,8 +65,49 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(
             assets[0]["preview_url"], "https://example.test/preview.mov"
         )
+        self.assertEqual(
+            assets[0]["download_url"], "https://example.test/full.mov"
+        )
         self.assertTrue(assets[0]["downloadable"])
         self.assertFalse(assets[1]["downloadable"])
+
+    def test_video_sizes_are_loaded_from_head_content_length(self):
+        response = mock.MagicMock()
+        response.headers = {"Content-Length": "123456789"}
+        response.__enter__.return_value = response
+        url = "https://example.test/full.mov"
+
+        with mock.patch.object(
+            curation.requests, "head", return_value=response
+        ) as head:
+            size = curation._remote_video_size(url)
+
+        self.assertEqual(size, 123456789)
+        head.assert_called_once_with(
+            url, timeout=(5, 15), allow_redirects=True
+        )
+        response.raise_for_status.assert_called_once()
+
+    def test_video_size_requires_content_length(self):
+        response = mock.MagicMock()
+        response.headers = {}
+        response.__enter__.return_value = response
+
+        with mock.patch.object(curation.requests, "head", return_value=response):
+            with self.assertRaisesRegex(ValueError, "Video size is unavailable"):
+                curation._remote_video_size("https://example.test/full.mov")
+
+    def test_video_sizes_are_loaded_lazily_and_not_exposed_in_page_data(self):
+        assets = curation.get_gallery_assets(self.manifest)
+
+        page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
+
+        self.assertIn('fetch(`/size/${encodeURIComponent(item.id)}`)', page)
+        self.assertIn("new IntersectionObserver", page)
+        self.assertNotIn("https://example.test/full.mov", page)
+        self.assertIn("const totalSize = selectedAssets.reduce(", page)
+        self.assertIn("Calculating total size", page)
+        self.assertIn("Size unavailable for", page)
 
     def test_gallery_uses_local_cached_image_route(self):
         assets = curation.get_gallery_assets(self.manifest)

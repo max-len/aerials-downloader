@@ -144,6 +144,9 @@ def get_gallery_assets(data):
             preview_url = asset.get(FOUR_K_URL_KEY)
         if not isinstance(preview_url, str) or not preview_url.startswith("https://"):
             preview_url = None
+        download_url = asset.get(FOUR_K_URL_KEY)
+        if not isinstance(download_url, str) or not download_url.startswith("https://"):
+            download_url = None
 
         gallery_assets.append(
             {
@@ -155,10 +158,26 @@ def get_gallery_assets(data):
                 "subcategories": asset_subcategories,
                 "preview_image": preview_image,
                 "preview_url": preview_url,
-                "downloadable": bool(asset.get(FOUR_K_URL_KEY)),
+                "download_url": download_url,
+                "downloadable": download_url is not None,
             }
         )
     return gallery_assets
+
+
+def _remote_video_size(url):
+    with requests.head(
+        url, timeout=(5, 15), allow_redirects=True
+    ) as response:
+        response.raise_for_status()
+        content_length = response.headers.get("Content-Length")
+    try:
+        size = int(content_length)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Video size is unavailable: {url}") from error
+    if size <= 0:
+        raise ValueError(f"Video size is unavailable: {url}")
+    return size
 
 
 def load_selected_ids(path, gallery_assets):
@@ -246,7 +265,9 @@ def _gallery_html(
     browser_assets = []
     for asset in assets:
         browser_asset = {
-            key: value for key, value in asset.items() if key != "preview_image"
+            key: value
+            for key, value in asset.items()
+            if key not in {"preview_image", "download_url"}
         }
         browser_asset["has_preview_image"] = bool(asset["preview_image"])
         browser_assets.append(browser_asset)
@@ -346,6 +367,8 @@ const assets = JSON.parse(document.getElementById("asset-data").textContent);
 const token = __TOKEN__;
 const syncCommand = __SYNC_COMMAND__;
 const selected = new Set(__SELECTED__);
+const videoSizes = new Map();
+const resolvedVideoSizes = new Map();
 const gallery = document.getElementById("gallery");
 const search = document.getElementById("search");
 const category = document.getElementById("category");
@@ -355,6 +378,66 @@ const status = document.getElementById("status");
 const saveButton = document.getElementById("save");
 let saving = false;
 let lastSavedSelection = null;
+
+function formatVideoSize(sizeBytes) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let size = sizeBytes;
+  let unitIndex = 0;
+  while (size >= 1000 && unitIndex < units.length - 1) {
+    size /= 1000;
+    unitIndex += 1;
+  }
+  return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: 1})
+    .format(size)} ${units[unitIndex]}`;
+}
+
+function requestVideoSize(item) {
+  let sizeRequest = videoSizes.get(item.id);
+  if (!sizeRequest) {
+    sizeRequest = fetch(`/size/${encodeURIComponent(item.id)}`)
+      .then(response => {
+        if (!response.ok) throw new Error("Could not retrieve video size.");
+        return response.json();
+      })
+      .then(result => {
+        if (!Number.isSafeInteger(result.size_bytes) || result.size_bytes <= 0) {
+          throw new Error("Server returned an invalid video size.");
+        }
+        return result.size_bytes;
+      })
+      .catch(error => {
+        console.error(`Could not retrieve video size for ${item.id}:`, error);
+        return null;
+      })
+      .then(size => {
+        resolvedVideoSizes.set(item.id, size);
+        updateCount();
+        return size;
+      });
+    videoSizes.set(item.id, sizeRequest);
+  }
+  return sizeRequest;
+}
+
+function loadVideoSize(item, meta) {
+  requestVideoSize(item).then(size => {
+    const displaySize = size === null ? "Size unavailable" : formatVideoSize(size);
+    if (meta.isConnected) {
+      meta.textContent = `${meta.dataset.baseText} · ${displaySize}`;
+    }
+  });
+}
+
+const sizeObserver = "IntersectionObserver" in window
+  ? new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        sizeObserver.unobserve(entry.target);
+        const item = assets.find(asset => asset.id === entry.target.dataset.assetId);
+        if (item) loadVideoSize(item, entry.target);
+      }
+    })
+  : null;
 
 function selectionKey(ids) {
   return JSON.stringify([...ids].sort());
@@ -512,6 +595,12 @@ function render() {
     meta.className = "meta";
     const metadata = [...item.categories, ...item.subcategories];
     meta.textContent = `${metadata.join(" · ") || "Uncategorized"} · ${item.id}`;
+    if (item.downloadable) {
+      meta.dataset.assetId = item.id;
+      meta.dataset.baseText = meta.textContent;
+      if (sizeObserver) sizeObserver.observe(meta);
+      else loadVideoSize(item, meta);
+    }
     details.append(title, meta);
     details.addEventListener("click", () =>
       toggleSelection(item, card, details, previewSelection)
@@ -527,7 +616,32 @@ function render() {
 }
 
 function updateCount() {
-  count.textContent = `${selected.size} selected`;
+  const selectedAssets = assets.filter(
+    item => selected.has(item.id) && item.downloadable
+  );
+  for (const item of selectedAssets) requestVideoSize(item);
+
+  const pendingCount = selectedAssets.filter(
+    item => !resolvedVideoSizes.has(item.id)
+  ).length;
+  const unavailableCount = selectedAssets.filter(
+    item => resolvedVideoSizes.get(item.id) === null
+  ).length;
+  const totalSize = selectedAssets.reduce(
+    (total, item) => total + (resolvedVideoSizes.get(item.id) || 0),
+    0
+  );
+  let label = `${selected.size} selected`;
+  if (pendingCount) {
+    label += " · Calculating total size…";
+  } else if (unavailableCount) {
+    label += totalSize
+      ? ` · ${formatVideoSize(totalSize)} + ${unavailableCount} unavailable`
+      : ` · Size unavailable for ${unavailableCount}`;
+  } else if (selectedAssets.length) {
+    label += ` · ${formatVideoSize(totalSize)}`;
+  }
+  count.textContent = label;
 }
 
 search.addEventListener("input", render);
@@ -665,6 +779,23 @@ def open_gallery(data, sync_command):
                     )
                     return
                 self._respond(200, image, content_type)
+                return
+            if request_path.startswith("/size/"):
+                asset_id = unquote(request_path.removeprefix("/size/"))
+                asset = assets_by_id.get(asset_id)
+                if not asset or not asset["download_url"]:
+                    self._respond(404, '{"error":"Video size not found."}')
+                    return
+                try:
+                    size = _remote_video_size(asset["download_url"])
+                except (requests.RequestException, ValueError) as error:
+                    print(f"Could not retrieve video size for {asset_id}: {error}")
+                    self._respond(
+                        502,
+                        '{"error":"Could not retrieve video size."}',
+                    )
+                    return
+                self._respond(200, json.dumps({"size_bytes": size}))
                 return
             self._respond(404, '{"error":"Not found."}')
 
