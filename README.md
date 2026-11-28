@@ -66,6 +66,8 @@ Before confirmation, sync reports the remaining download size (accounting for
 complete and partial files already in the library) and shows a combined
 progress bar for those downloads with its remaining time rounded to minutes
 or hours and minutes.
+If the downloads and shuffle mappings are already up to date, sync exits
+without asking for confirmation.
 Clones initially share disk blocks; macOS modifications can make them use more
 space. macOS may still replace these files, so run sync again to restore the
 selection and mappings. The first run asks for confirmation; add `--yes` to

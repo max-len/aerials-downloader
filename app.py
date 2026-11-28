@@ -697,6 +697,42 @@ def sync_curated_aerials(data, assume_yes=False):
     downloads_needed = sum(
         item["remaining_size"] > 0 for item in download_plan.values()
     )
+
+    selected_by_id = {asset["id"]: asset for asset in selected_assets}
+    sync_state_path = curation.selection_state_path()
+    old_state = curation.load_sync_state(sync_state_path)
+    excluded_assignments = {}
+    for asset in excluded_assets:
+        previous = old_state.get(asset["id"], {})
+        previous_source = previous.get("source_id")
+        if previous_source in selected_by_id and _file_matches_state(
+            os.path.join(AERIAL_FOLDER_PATH, asset["id"] + ".mov"),
+            previous,
+            previous_source,
+        ):
+            excluded_assignments[asset["id"]] = previous_source
+        else:
+            excluded_assignments[asset["id"]] = random.choice(selected_assets)["id"]
+
+    desired_sources = {
+        asset["id"]: asset["id"] for asset in selected_assets
+    }
+    desired_sources.update(excluded_assignments)
+    files_need_sync = any(
+        not _file_matches_state(
+            os.path.join(AERIAL_FOLDER_PATH, asset_id + ".mov"),
+            old_state.get(asset_id, {}),
+            source_id,
+        )
+        for asset_id, source_id in desired_sources.items()
+    )
+    if not download_size and not files_need_sync:
+        print(
+            "Nothing to sync; selected videos and shuffle mappings are "
+            "already up to date."
+        )
+        return True
+
     if downloads_needed:
         print(
             f"Download required: {_format_size(download_size)} "
@@ -717,27 +753,7 @@ def sync_curated_aerials(data, assume_yes=False):
         raise RuntimeError("Could not download every selected aerial; sync stopped.")
 
     os.makedirs(AERIAL_FOLDER_PATH, exist_ok=True)
-    selected_by_id = {asset["id"]: asset for asset in selected_assets}
-    old_state = curation.load_sync_state(curation.selection_state_path())
     new_state = {}
-    excluded_assignments = {}
-
-    for asset in excluded_assets:
-        previous = old_state.get(asset["id"], {})
-        previous_source = previous.get("source_id")
-        if previous_source in selected_by_id and _file_matches_state(
-            os.path.join(AERIAL_FOLDER_PATH, asset["id"] + ".mov"),
-            previous,
-            previous_source,
-        ):
-            excluded_assignments[asset["id"]] = previous_source
-        else:
-            excluded_assignments[asset["id"]] = random.choice(selected_assets)["id"]
-
-    desired_sources = {
-        asset["id"]: asset["id"] for asset in selected_assets
-    }
-    desired_sources.update(excluded_assignments)
     for asset_id, source_id in desired_sources.items():
         source_path = os.path.join(
             os.fspath(library_directory), source_id + ".mov"
@@ -756,7 +772,7 @@ def sync_curated_aerials(data, assume_yes=False):
             "mtime_ns": stat.st_mtime_ns,
         }
 
-    curation.save_sync_state(curation.selection_state_path(), new_state)
+    curation.save_sync_state(sync_state_path, new_state)
     if IS_LEGACY:
         print("Updating Aerials Database")
         update_sql()

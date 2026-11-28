@@ -467,6 +467,138 @@ class CurationTests(unittest.TestCase):
         per_video_progress.assert_not_called()
         get.assert_called_once()
 
+    def test_sync_exits_when_downloads_and_mappings_are_up_to_date(self):
+        manifest = {
+            "categories": [],
+            "assets": [
+                {
+                    "id": "selected",
+                    "accessibilityLabel": "selected",
+                    "categories": [],
+                    "subcategories": [],
+                    "url-4K-SDR-240FPS": "https://example.test/selected.mov",
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selection_path = root / "selection.json"
+            library = root / "library"
+            managed = root / "managed"
+            state_path = root / "sync-state.json"
+            library.mkdir()
+            managed.mkdir()
+            curation.save_selection(selection_path, {"selected"})
+            (library / "selected.mov").write_bytes(b"selected")
+            managed_file = managed / "selected.mov"
+            managed_file.write_bytes(b"selected")
+            stat = managed_file.stat()
+            curation.save_sync_state(
+                state_path,
+                {
+                    "selected": {
+                        "source_id": "selected",
+                        "size": stat.st_size,
+                        "inode": stat.st_ino,
+                        "mtime_ns": stat.st_mtime_ns,
+                    }
+                },
+            )
+            with (
+                mock.patch.object(
+                    curation, "selection_path", return_value=selection_path
+                ),
+                mock.patch.object(
+                    curation, "library_directory", return_value=library
+                ),
+                mock.patch.object(
+                    curation, "selection_state_path", return_value=state_path
+                ),
+                mock.patch.object(app, "AERIAL_FOLDER_PATH", str(managed)),
+                mock.patch.object(app, "IS_LEGACY", False),
+                mock.patch.object(
+                    app,
+                    "_build_download_plan",
+                    return_value={
+                        "selected": {
+                            "remote_size": 8,
+                            "remaining_size": 0,
+                        }
+                    },
+                ),
+                mock.patch.object(
+                    app, "start_download_of_aerials_list"
+                ) as download,
+                mock.patch("builtins.input") as prompt,
+            ):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    result = app.sync_curated_aerials(manifest)
+
+        self.assertTrue(result)
+        prompt.assert_not_called()
+        download.assert_not_called()
+        self.assertIn("Nothing to sync", output.getvalue())
+
+    def test_sync_still_prompts_when_mapping_needs_repair_without_downloads(self):
+        manifest = {
+            "categories": [],
+            "assets": [
+                {
+                    "id": "selected",
+                    "accessibilityLabel": "selected",
+                    "categories": [],
+                    "subcategories": [],
+                    "url-4K-SDR-240FPS": "https://example.test/selected.mov",
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selection_path = root / "selection.json"
+            library = root / "library"
+            managed = root / "managed"
+            state_path = root / "sync-state.json"
+            curation.save_selection(selection_path, {"selected"})
+            library.mkdir()
+            (library / "selected.mov").write_bytes(b"selected")
+            managed.mkdir()
+            with (
+                mock.patch.object(
+                    curation, "selection_path", return_value=selection_path
+                ),
+                mock.patch.object(
+                    curation, "library_directory", return_value=library
+                ),
+                mock.patch.object(
+                    curation, "selection_state_path", return_value=state_path
+                ),
+                mock.patch.object(app, "AERIAL_FOLDER_PATH", str(managed)),
+                mock.patch.object(app, "IS_LEGACY", False),
+                mock.patch.object(
+                    app,
+                    "_build_download_plan",
+                    return_value={
+                        "selected": {
+                            "remote_size": 8,
+                            "remaining_size": 0,
+                        }
+                    },
+                ),
+                mock.patch.object(
+                    app, "start_download_of_aerials_list"
+                ) as download,
+                mock.patch("builtins.input", return_value="n") as prompt,
+            ):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    result = app.sync_curated_aerials(manifest)
+
+        self.assertFalse(result)
+        prompt.assert_called_once_with("Apply this shuffle setup? [y/N]: ")
+        download.assert_not_called()
+        self.assertIn("Download required: 0 B", output.getvalue())
+
     def test_sync_restores_selected_videos_and_replaces_excluded_slots(self):
         manifest = {
             "categories": [],
