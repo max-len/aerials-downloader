@@ -597,7 +597,111 @@ class CurationTests(unittest.TestCase):
         self.assertFalse(result)
         prompt.assert_called_once_with("Apply this shuffle setup? [y/N]: ")
         download.assert_not_called()
-        self.assertIn("Download required: 0 B", output.getvalue())
+        self.assertIn(
+            "No download data needs to be transferred.", output.getvalue()
+        )
+        self.assertIn(
+            "Selection changed; refreshing the installed shuffle files.",
+            output.getvalue(),
+        )
+
+    def test_sync_reshuffles_excluded_ids_when_selection_changes(self):
+        selected_ids = {"selected-a", "selected-b", "new-selected"}
+        asset_ids = ("selected-a", "selected-b", "new-selected", "unselected")
+        manifest = {
+            "categories": [],
+            "assets": [
+                {
+                    "id": asset_id,
+                    "accessibilityLabel": asset_id,
+                    "categories": [],
+                    "subcategories": [],
+                    "url-4K-SDR-240FPS": f"https://example.test/{asset_id}.mov",
+                }
+                for asset_id in asset_ids
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selection_path = root / "selection.json"
+            library = root / "library"
+            managed = root / "managed"
+            state_path = root / "sync-state.json"
+            library.mkdir()
+            managed.mkdir()
+            curation.save_selection(selection_path, selected_ids)
+
+            old_sources = {
+                "selected-a": "selected-a",
+                "selected-b": "selected-b",
+                "new-selected": "selected-a",
+                "unselected": "selected-a",
+            }
+            old_state = {}
+            for asset_id, source_id in old_sources.items():
+                contents = source_id.encode()
+                managed_file = managed / f"{asset_id}.mov"
+                managed_file.write_bytes(contents)
+                stat = managed_file.stat()
+                old_state[asset_id] = {
+                    "source_id": source_id,
+                    "size": stat.st_size,
+                    "inode": stat.st_ino,
+                    "mtime_ns": stat.st_mtime_ns,
+                }
+            for asset_id in selected_ids:
+                (library / f"{asset_id}.mov").write_bytes(asset_id.encode())
+            curation.save_sync_state(state_path, old_state)
+
+            def fake_clone(source, destination):
+                Path(destination).write_bytes(Path(source).read_bytes())
+
+            download_plan = {
+                asset_id: {"remote_size": 8, "remaining_size": 0}
+                for asset_id in selected_ids
+            }
+            with (
+                mock.patch.object(
+                    curation, "selection_path", return_value=selection_path
+                ),
+                mock.patch.object(
+                    curation, "library_directory", return_value=library
+                ),
+                mock.patch.object(
+                    curation, "selection_state_path", return_value=state_path
+                ),
+                mock.patch.object(app, "AERIAL_FOLDER_PATH", str(managed)),
+                mock.patch.object(app, "IS_LEGACY", False),
+                mock.patch.object(
+                    app, "_build_download_plan", return_value=download_plan
+                ),
+                mock.patch.object(
+                    app, "start_download_of_aerials_list", return_value=[]
+                ),
+                mock.patch.object(
+                    app.random, "choice", return_value={"id": "new-selected"}
+                ),
+                mock.patch.object(app, "_copy_with_apfs_clone", side_effect=fake_clone),
+            ):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertTrue(
+                        app.sync_curated_aerials(manifest, assume_yes=True)
+                    )
+            updated_state = curation.load_sync_state(state_path)
+            self.assertEqual(
+                updated_state["unselected"]["source_id"], "new-selected"
+            )
+            self.assertIn(
+                "Selection changed; reshuffling 1 unselected 4K slot across "
+                "3 selected videos.",
+                output.getvalue(),
+            )
+            self.assertIn("Updating 2 aerial file(s)...", output.getvalue())
+            self.assertEqual(
+                (managed / "unselected.mov").read_bytes(),
+                (library / "new-selected.mov").read_bytes(),
+            )
 
     def test_sync_restores_selected_videos_and_replaces_excluded_slots(self):
         manifest = {

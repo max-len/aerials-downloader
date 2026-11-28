@@ -62,6 +62,8 @@ Sync downloads selected videos into a private library, then installs APFS
 clones in macOS's aerial folder: selected IDs get their own videos, and
 unselected 4K IDs get clones of randomly chosen selected videos. This keeps
 using the built-in shuffle while preventing unwanted videos from playing.
+When the selection changes, sync reshuffles unselected IDs across the current
+selection; when it does not, valid existing mappings are kept.
 Before confirmation, sync reports the remaining download size (accounting for
 complete and partial files already in the library) and shows a combined
 progress bar for those downloads with its remaining time rounded to minutes
