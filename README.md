@@ -30,6 +30,21 @@ Note (Tahoe 26+): after the download finishes, close and reopen System Settings 
 
 Note: TLS certificates are verified against your operating system's trust store (via [truststore](https://pypi.org/project/truststore/)), so downloads work behind corporate/VPN TLS-inspection proxies whose root CA is in your system keychain.
 
+## Curate your shuffle
+
+Select and save the videos you want in the gallery:
+
+```sh
+uv run app.py --curate
+```
+
+Then apply your selection:
+
+- **Tahoe (macOS 26+) or newer:** `uv run app.py --sync`
+- **Legacy macOS:** `sudo .venv/bin/python app.py --sync`
+
+Press Ctrl+C to stop a download; run sync again to resume it.
+
 ## screenshot
 ![Alt text](/aerials-downloader.png?raw=true "aerials-downloader")
 
