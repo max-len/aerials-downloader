@@ -2,6 +2,7 @@ from typing import List, Dict
 
 import argparse
 import json
+import math
 import os
 import os.path
 import random
@@ -48,6 +49,87 @@ QUERY = "UPDATE ZASSET SET ZLASTDOWNLOADED = 718364962.0204;"  # noqa ~ Ignores 
 CHUNK_SIZE = 32 * 1024
 # Maximum number of attempts per aerial before giving up.
 MAX_RETRY = 5
+
+
+def _remote_file_size(url):
+    with requests.head(
+        url, timeout=(5, 30), allow_redirects=True
+    ) as response:
+        response.raise_for_status()
+        content_length = response.headers.get("content-length")
+    try:
+        size = int(content_length)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Could not determine video size: {url}") from error
+    if size <= 0:
+        raise ValueError(f"Could not determine video size: {url}")
+    return size
+
+
+def _format_size(size):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            value = f"{size:.1f}" if unit != "B" else str(size)
+            return f"{value} {unit}"
+        size /= 1024
+
+
+def _format_remaining_time(seconds):
+    if seconds is None or not math.isfinite(seconds):
+        return "estimating..."
+    remaining_minutes = max(0, math.ceil(seconds / 60))
+    hours, minutes = divmod(remaining_minutes, 60)
+    if hours:
+        return f"{hours} h {minutes:02d} m left"
+    return f"{minutes} m left"
+
+
+def _update_overall_progress(progress, downloaded_bytes):
+    progress.update(downloaded_bytes)
+    progress_data = progress.format_dict
+    rate = progress_data.get("rate")
+    total = progress_data.get("total")
+    downloaded = progress_data.get("n", 0)
+    seconds_left = (
+        max(0, total - downloaded) / rate
+        if rate and total is not None and math.isfinite(rate)
+        else None
+    )
+    progress.set_postfix_str(
+        _format_remaining_time(seconds_left), refresh=False
+    )
+
+
+def _build_download_plan(aerials, destination_directory):
+    downloadable = [
+        aerial for aerial in aerials if aerial.get("url-4K-SDR-240FPS")
+    ]
+
+    def plan_aerial(aerial):
+        url = aerial["url-4K-SDR-240FPS"].replace("\\", "")
+        remote_size = _remote_file_size(url)
+        file_path = os.path.join(destination_directory, aerial["id"] + ".mov")
+        if os.path.isfile(file_path) and os.path.getsize(file_path) == remote_size:
+            remaining_size = 0
+        else:
+            partial_path = file_path + ".downloading"
+            try:
+                resume_position = os.path.getsize(partial_path)
+            except FileNotFoundError:
+                resume_position = 0
+            if resume_position > remote_size:
+                resume_position = 0
+            remaining_size = remote_size - resume_position
+        return aerial["id"], {
+            "remote_size": remote_size,
+            "remaining_size": remaining_size,
+        }
+
+    if not downloadable:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(downloadable))) as executor:
+        futures = [executor.submit(plan_aerial, aerial) for aerial in downloadable]
+        return dict(future.result() for future in as_completed(futures))
 
 
 def check_permissions():
@@ -97,7 +179,14 @@ def get_aerials(data):
     return data["assets"]
 
 
-def download_aerial(url: str, file_path: str, name: str, resume_pos: int = 0):
+def download_aerial(
+    url: str,
+    file_path: str,
+    name: str,
+    resume_pos: int = 0,
+    total_size=None,
+    overall_progress=None,
+):
     """
     Download an aerial from a URL
     Args:
@@ -105,12 +194,14 @@ def download_aerial(url: str, file_path: str, name: str, resume_pos: int = 0):
         file_path: File path to save the aerial
         name: Name of the aerial
         resume_pos: Resume the download from this position
+        total_size: Known remote size, if already checked
+        overall_progress: Optional progress bar shared by a batch download
 
     Returns:
         None
 
     """
-    total = int(requests.head(url).headers.get("content-length", 0))
+    total = total_size if total_size is not None else _remote_file_size(url)
 
     headers = {"Range": f"bytes={resume_pos}-"}
 
@@ -118,19 +209,27 @@ def download_aerial(url: str, file_path: str, name: str, resume_pos: int = 0):
         r.raise_for_status()
 
         with open(file_path, "wb" if resume_pos == 0 else "ab") as f:
-            kwargs = dict(
-                desc=name,
-                total=total,
-                miniters=1,
-                unit="B",
-                unit_scale=True,
-                unit_divisor=1024,
-                initial=resume_pos,
-            )
-            with tqdm.tqdm(**kwargs) as pb:
+            if overall_progress is None:
+                progress = tqdm.tqdm(
+                    desc=name,
+                    total=total,
+                    miniters=1,
+                    unit="B",
+                    unit_scale=True,
+                    unit_divisor=1024,
+                    initial=resume_pos,
+                )
+            else:
+                progress = overall_progress
+            if overall_progress is None:
+                with progress as pb:
+                    for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
+                        f.write(chunk)
+                        pb.update(len(chunk))
+            else:
                 for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
                     f.write(chunk)
-                    pb.update(len(chunk))
+                    _update_overall_progress(progress, len(chunk))
 
 
 def update_sql():
@@ -161,7 +260,7 @@ def kill_service():
     subprocess.run(["killall", "idleassetsd"])
 
 
-def is_file_complete(file_path, url):
+def is_file_complete(file_path, url, remote_size=None):
     """
     Check if the aerial finished downloading by comparing the local file size
     against the remote content length.
@@ -175,12 +274,17 @@ def is_file_complete(file_path, url):
     if not os.path.exists(file_path):
         return False
     local_size = os.path.getsize(file_path)
-    remote_size = int(requests.head(url).headers.get("content-length", 0))
+    remote_size = remote_size if remote_size is not None else _remote_file_size(url)
     return local_size == remote_size
 
 
 def download_aerials_parallel(
-    aerial, max_retry=MAX_RETRY, destination_directory=None
+    aerial,
+    max_retry=MAX_RETRY,
+    destination_directory=None,
+    remote_size=None,
+    overall_progress=None,
+    planned_remaining_size=0,
 ):
     """
     Download a single aerial, resuming and retrying on network errors.
@@ -200,10 +304,27 @@ def download_aerials_parallel(
     name = f"{aerial['accessibilityLabel']}: {aerial['id']}.mov"
 
     # Skip only when the existing file is present AND the correct, complete size.
-    if is_file_complete(file_path, url):
+    file_is_complete = (
+        is_file_complete(file_path, url, remote_size)
+        if remote_size is not None
+        else is_file_complete(file_path, url)
+    )
+    if file_is_complete:
+        if overall_progress and planned_remaining_size:
+            _update_overall_progress(
+                overall_progress, planned_remaining_size
+            )
         return None
 
     downloading_path = file_path + ".downloading"
+    if remote_size is not None and os.path.exists(downloading_path):
+        resume_pos = os.path.getsize(downloading_path)
+        if resume_pos > remote_size:
+            os.unlink(downloading_path)
+            resume_pos = 0
+        elif resume_pos == remote_size:
+            os.replace(downloading_path, file_path)
+            return None
     for attempt in range(1, max_retry + 1):
         try:
             resume_pos = (
@@ -211,7 +332,14 @@ def download_aerials_parallel(
                 if os.path.exists(downloading_path)
                 else 0
             )
-            download_aerial(url, downloading_path, name, resume_pos=resume_pos)
+            download_aerial(
+                url,
+                downloading_path,
+                name,
+                resume_pos=resume_pos,
+                total_size=remote_size,
+                overall_progress=overall_progress,
+            )
             os.rename(downloading_path, file_path)
             return None
         except (ChunkedEncodingError, ProtocolError) as e:
@@ -399,17 +527,30 @@ def download_filtered_aerials(aerials, data):
     start_download_of_aerials_list(filtered_aerials)
 
 
-def start_download_of_aerials_list(_list: List[Dict], destination_directory=None):
+def start_download_of_aerials_list(
+    _list: List[Dict], destination_directory=None, download_plan=None
+):
     """
     Start download of aerials list
     Args:
         _list: List[Dict]: Aerials list
+        destination_directory: Directory where videos are saved
+        download_plan: Optional remote sizes and remaining bytes per aerial
 
     Returns:
         A list of download errors.
 
     """
-    print("Downloading " + str(len(_list)) + " aerials")
+    if download_plan is None:
+        print("Downloading " + str(len(_list)) + " aerials")
+    else:
+        download_count = sum(
+            item["remaining_size"] > 0 for item in download_plan.values()
+        )
+        if download_count:
+            print(f"Downloading {download_count} aerials")
+        else:
+            print("All requested aerials are already complete.")
 
     destination_directory = destination_directory or AERIAL_FOLDER_PATH
     os.makedirs(destination_directory, exist_ok=True)
@@ -418,23 +559,56 @@ def start_download_of_aerials_list(_list: List[Dict], destination_directory=None
     download_threads = int(os.environ.get("DOWNLOAD_THREADS", 1))
 
     errors = []
-    with ThreadPoolExecutor(max_workers=download_threads) as executor:
-        futures = [
-            executor.submit(
-                download_aerials_parallel,
-                aerial,
-                MAX_RETRY,
-                destination_directory,
-            )
-            for aerial in _list
-        ]
-        for future in as_completed(futures):
-            try:
-                result = future.result()
-            except Exception as e:  # pragma: no cover - unexpected escape
-                result = repr(e)
-            if result:
-                errors.append(result)
+    total_download_size = (
+        sum(item["remaining_size"] for item in download_plan.values())
+        if download_plan is not None
+        else 0
+    )
+    overall_progress = (
+        tqdm.tqdm(
+            total=total_download_size,
+            desc="Total download",
+            bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} {rate_fmt}{postfix}",
+            miniters=1,
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+        )
+        if total_download_size
+        else None
+    )
+    if overall_progress:
+        overall_progress.set_postfix_str("estimating...", refresh=False)
+    try:
+        with ThreadPoolExecutor(max_workers=download_threads) as executor:
+            futures = []
+            for aerial in _list:
+                item_plan = (
+                    download_plan.get(aerial["id"], {})
+                    if download_plan is not None
+                    else {}
+                )
+                futures.append(
+                    executor.submit(
+                        download_aerials_parallel,
+                        aerial,
+                        MAX_RETRY,
+                        destination_directory,
+                        item_plan.get("remote_size"),
+                        overall_progress,
+                        item_plan.get("remaining_size", 0),
+                    )
+                )
+            for future in as_completed(futures):
+                try:
+                    result = future.result()
+                except Exception as e:  # pragma: no cover - unexpected escape
+                    result = repr(e)
+                if result:
+                    errors.append(result)
+    finally:
+        if overall_progress:
+            overall_progress.close()
 
     if errors:
         print(f"\n{len(errors)} download(s) failed:")
@@ -512,13 +686,32 @@ def sync_curated_aerials(data, assume_yes=False):
         f"Selected: {len(selected_assets)}; "
         f"unselected 4K slots to map to selected videos: {len(excluded_assets)}."
     )
+    print("Checking selected video sizes...")
+    library_directory = curation.library_directory()
+    download_plan = _build_download_plan(
+        selected_assets, os.fspath(library_directory)
+    )
+    download_size = sum(
+        item["remaining_size"] for item in download_plan.values()
+    )
+    downloads_needed = sum(
+        item["remaining_size"] > 0 for item in download_plan.values()
+    )
+    if downloads_needed:
+        print(
+            f"Download required: {_format_size(download_size)} "
+            f"across {downloads_needed} video(s)."
+        )
+    else:
+        print("Download required: 0 B (all selected videos are already complete).")
     if not assume_yes and input("Apply this shuffle setup? [y/N]: ").lower() != "y":
         print("Sync cancelled.")
         return False
 
-    library_directory = curation.library_directory()
     errors = start_download_of_aerials_list(
-        selected_assets, destination_directory=os.fspath(library_directory)
+        selected_assets,
+        destination_directory=os.fspath(library_directory),
+        download_plan=download_plan,
     )
     if errors:
         raise RuntimeError("Could not download every selected aerial; sync stopped.")

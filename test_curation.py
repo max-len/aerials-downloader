@@ -1,8 +1,10 @@
+import io
 import json
 import os
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -364,6 +366,107 @@ class CurationTests(unittest.TestCase):
             )
             self.assertFalse(app._file_matches_state(destination, state, "aerial-1"))
 
+    def test_build_download_plan_counts_only_remaining_bytes(self):
+        sizes = {
+            "https://example.test/complete.mov": 10,
+            "https://example.test/partial.mov": 10,
+            "https://example.test/new.mov": 5,
+        }
+        assets = [
+            {
+                "id": "complete",
+                "url-4K-SDR-240FPS": "https://example.test/complete.mov",
+            },
+            {
+                "id": "partial",
+                "url-4K-SDR-240FPS": "https://example.test/partial.mov",
+            },
+            {
+                "id": "new",
+                "url-4K-SDR-240FPS": "https://example.test/new.mov",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory)
+            (destination / "complete.mov").write_bytes(b"x" * 10)
+            (destination / "partial.mov.downloading").write_bytes(b"x" * 3)
+            with mock.patch.object(
+                app, "_remote_file_size", side_effect=lambda url: sizes[url]
+            ):
+                plan = app._build_download_plan(assets, directory)
+
+        self.assertEqual(plan["complete"]["remaining_size"], 0)
+        self.assertEqual(plan["partial"]["remaining_size"], 7)
+        self.assertEqual(plan["new"]["remaining_size"], 5)
+
+    def test_start_download_uses_aggregate_progress_total(self):
+        asset = {
+            "id": "selected",
+            "url-4K-SDR-240FPS": "https://example.test/selected.mov",
+        }
+        plan = {
+            "selected": {"remote_size": 30, "remaining_size": 20}
+        }
+        progress = mock.Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                mock.patch.object(app.tqdm, "tqdm", return_value=progress) as tqdm,
+                mock.patch.object(
+                    app, "download_aerials_parallel", return_value=None
+                ) as download,
+            ):
+                errors = app.start_download_of_aerials_list(
+                    [asset],
+                    destination_directory=directory,
+                    download_plan=plan,
+                )
+
+        self.assertEqual(errors, [])
+        self.assertEqual(tqdm.call_args.kwargs["total"], 20)
+        self.assertIn("{postfix}", tqdm.call_args.kwargs["bar_format"])
+        self.assertIn("{rate_fmt}", tqdm.call_args.kwargs["bar_format"])
+        self.assertNotIn("{remaining}", tqdm.call_args.kwargs["bar_format"])
+        self.assertNotIn("{elapsed}", tqdm.call_args.kwargs["bar_format"])
+        self.assertEqual(download.call_args.args[3:], (30, progress, 20))
+        progress.close.assert_called_once()
+
+    def test_remaining_time_uses_whole_minutes_and_hours(self):
+        self.assertEqual(app._format_remaining_time(1), "1 m left")
+        self.assertEqual(app._format_remaining_time(65), "2 m left")
+        self.assertEqual(app._format_remaining_time(3600), "1 h 00 m left")
+        self.assertEqual(app._format_remaining_time(3661), "1 h 02 m left")
+        self.assertEqual(app._format_remaining_time(None), "estimating...")
+
+    def test_download_updates_shared_progress_by_downloaded_bytes(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [b"abc", b"def"]
+        progress = mock.Mock()
+        progress.format_dict = {"rate": 1.0, "total": 6, "n": 3}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "video.mov"
+            with (
+                mock.patch.object(
+                    app.requests, "get", return_value=response
+                ) as get,
+                mock.patch.object(app.tqdm, "tqdm") as per_video_progress,
+            ):
+                app.download_aerial(
+                    "https://example.test/video.mov",
+                    str(path),
+                    "Video",
+                    total_size=6,
+                    overall_progress=progress,
+                )
+            downloaded_data = path.read_bytes()
+
+        self.assertEqual(downloaded_data, b"abcdef")
+        self.assertEqual(
+            [call.args[0] for call in progress.update.call_args_list], [3, 3]
+        )
+        per_video_progress.assert_not_called()
+        get.assert_called_once()
+
     def test_sync_restores_selected_videos_and_replaces_excluded_slots(self):
         manifest = {
             "categories": [],
@@ -386,7 +489,10 @@ class CurationTests(unittest.TestCase):
             state_path = root / "sync-state.json"
             curation.save_selection(selection_path, {"selected"})
 
-            def fake_download(assets, destination_directory=None):
+            def fake_download(
+                assets, destination_directory=None, download_plan=None
+            ):
+                self.assertEqual(download_plan["selected"]["remote_size"], 8)
                 destination = Path(destination_directory)
                 destination.mkdir(parents=True, exist_ok=True)
                 for asset in assets:
@@ -402,8 +508,26 @@ class CurationTests(unittest.TestCase):
                 mock.patch.object(app, "AERIAL_FOLDER_PATH", str(managed)),
                 mock.patch.object(app, "IS_LEGACY", False),
                 mock.patch.object(app, "start_download_of_aerials_list", side_effect=fake_download),
+                mock.patch.object(
+                    app,
+                    "_build_download_plan",
+                    return_value={
+                        "selected": {
+                            "remote_size": 8,
+                            "remaining_size": 8,
+                        }
+                    },
+                ),
             ):
-                self.assertTrue(app.sync_curated_aerials(manifest, assume_yes=True))
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertTrue(
+                        app.sync_curated_aerials(manifest, assume_yes=True)
+                    )
+                self.assertIn(
+                    "Download required: 8 B across 1 video(s).",
+                    output.getvalue(),
+                )
                 selected_data = (managed / "selected.mov").read_bytes()
                 self.assertEqual(selected_data, b"selected")
                 self.assertEqual((managed / "excluded-a.mov").read_bytes(), selected_data)

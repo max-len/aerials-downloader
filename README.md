@@ -62,6 +62,10 @@ Sync downloads selected videos into a private library, then installs APFS
 clones in macOS's aerial folder: selected IDs get their own videos, and
 unselected 4K IDs get clones of randomly chosen selected videos. This keeps
 using the built-in shuffle while preventing unwanted videos from playing.
+Before confirmation, sync reports the remaining download size (accounting for
+complete and partial files already in the library) and shows a combined
+progress bar for those downloads with its remaining time rounded to minutes
+or hours and minutes.
 Clones initially share disk blocks; macOS modifications can make them use more
 space. macOS may still replace these files, so run sync again to restore the
 selection and mappings. The first run asks for confirmation; add `--yes` to
