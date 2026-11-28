@@ -335,6 +335,28 @@ const category = document.getElementById("category");
 const selectionFilter = document.getElementById("selection-filter");
 const count = document.getElementById("count");
 const status = document.getElementById("status");
+const saveButton = document.getElementById("save");
+let saving = false;
+let lastSavedSelection = null;
+
+function selectionKey(ids) {
+  return JSON.stringify([...ids].sort());
+}
+
+function updateSaveButton() {
+  saveButton.disabled = saving ||
+    (lastSavedSelection !== null &&
+      selectionKey(selected) === lastSavedSelection);
+}
+
+function markSelectionChanged() {
+  updateSaveButton();
+  if (lastSavedSelection !== null && !saving) {
+    status.textContent = selectionKey(selected) === lastSavedSelection
+      ? "Selection matches the saved selection."
+      : "Selection changed. Save again to update it and copy the sync command.";
+  }
+}
 
 for (const name of [...new Set(assets.flatMap(item => item.categories))].sort()) {
   const option = document.createElement("option");
@@ -428,6 +450,7 @@ function render() {
         card.remove();
       }
       updateCount();
+      markSelectionChanged();
     });
     const text = document.createElement("span");
     text.textContent = item.downloadable
@@ -440,6 +463,7 @@ function render() {
     gallery.append(card);
   }
   updateCount();
+  updateSaveButton();
 }
 
 function updateCount() {
@@ -452,13 +476,20 @@ selectionFilter.addEventListener("change", render);
 document.getElementById("select-visible").addEventListener("click", () => {
   for (const item of visibleAssets()) if (item.downloadable) selected.add(item.id);
   render();
+  markSelectionChanged();
 });
 document.getElementById("clear-visible").addEventListener("click", () => {
   for (const item of visibleAssets()) selected.delete(item.id);
   render();
+  markSelectionChanged();
 });
-document.getElementById("save").addEventListener("click", async () => {
+saveButton.addEventListener("click", async () => {
+  if (saving) return;
+  saving = true;
+  updateSaveButton();
   status.textContent = "Saving…";
+  const requestedIds = [...selected];
+  const requestedSelection = selectionKey(requestedIds);
   const clipboardCopy = navigator.clipboard
     ? navigator.clipboard.writeText(syncCommand).then(
         () => true,
@@ -469,18 +500,31 @@ document.getElementById("save").addEventListener("click", async () => {
     const response = await fetch("/save", {
       method: "POST",
       headers: {"Content-Type": "application/json", "X-Curation-Token": token},
-      body: JSON.stringify({selected_ids: [...selected]})
+      body: JSON.stringify({selected_ids: requestedIds})
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not save selection.");
+    lastSavedSelection = requestedSelection;
     const copied = await clipboardCopy;
-    status.textContent = copied
+    const savedMessage = copied
       ? `${result.count} videos saved. Sync command copied to clipboard; paste it into Terminal now: ${syncCommand}`
       : `${result.count} videos saved. Run this in Terminal now: ${syncCommand} (automatic clipboard copy was unavailable.)`;
-    document.getElementById("save").disabled = true;
+    status.textContent = selectionKey(selected) === requestedSelection
+      ? savedMessage
+      : `${savedMessage} The selection changed while saving; save again to apply those changes.`;
   } catch (error) {
     status.textContent = error.message;
+  } finally {
+    saving = false;
+    updateSaveButton();
   }
+});
+window.addEventListener("pagehide", () => {
+  fetch("/close", {
+    method: "POST",
+    headers: {"X-Curation-Token": token},
+    keepalive: true
+  }).catch(() => {});
 });
 render();
 </script>
@@ -504,7 +548,7 @@ def open_gallery(data, sync_command):
     selected_ids = load_selected_ids(path, assets)
 
     token = secrets.token_urlsafe(24)
-    saved = threading.Event()
+    closed = threading.Event()
     assets_by_id = {asset["id"]: asset for asset in assets}
     truststore.inject_into_ssl()
 
@@ -552,16 +596,25 @@ def open_gallery(data, sync_command):
             self._respond(404, '{"error":"Not found."}')
 
         def do_POST(self):
+            request_path = urlparse(self.path).path
+            valid_host = self.headers.get("Host") in {
+                f"127.0.0.1:{self.server.server_port}",
+                f"localhost:{self.server.server_port}",
+            }
+            valid_token = secrets.compare_digest(
+                self.headers.get("X-Curation-Token", ""), token
+            )
+            if request_path == "/close":
+                if not valid_host or not valid_token:
+                    self._respond(403, '{"error":"Request not authorized."}')
+                    return
+                self._respond(204, b"")
+                closed.set()
+                return
             if (
-                urlparse(self.path).path != "/save"
-                or self.headers.get("Host")
-                not in {
-                    f"127.0.0.1:{self.server.server_port}",
-                    f"localhost:{self.server.server_port}",
-                }
-                or not secrets.compare_digest(
-                    self.headers.get("X-Curation-Token", ""), token
-                )
+                request_path != "/save"
+                or not valid_host
+                or not valid_token
             ):
                 self._respond(403, '{"error":"Request not authorized."}')
                 return
@@ -592,7 +645,6 @@ def open_gallery(data, sync_command):
                 200,
                 json.dumps({"count": len(set(requested_ids))}),
             )
-            saved.set()
 
         def log_message(self, _format, *_args):
             return
@@ -604,9 +656,9 @@ def open_gallery(data, sync_command):
     if not webbrowser.open(url):
         print("Open the URL above in your browser.")
     try:
-        while not saved.is_set():
+        while not closed.is_set():
             server.handle_request()
     except KeyboardInterrupt:
-        print("\nSelection was not changed.")
+        print("\nGallery closed.")
     finally:
         server.server_close()

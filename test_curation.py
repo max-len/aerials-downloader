@@ -102,6 +102,9 @@ class CurationTests(unittest.TestCase):
         self.assertIn("navigator.clipboard.writeText(syncCommand)", page)
         self.assertIn("Sync command copied to clipboard", page)
         self.assertIn("Run this in Terminal now", page)
+        self.assertIn("function markSelectionChanged()", page)
+        self.assertIn("saveButton.disabled = saving", page)
+        self.assertIn('fetch("/close"', page)
 
     def test_preview_images_are_cached_after_first_fetch(self):
         class FakeResponse:
