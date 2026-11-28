@@ -32,55 +32,18 @@ Note: TLS certificates are verified against your operating system's trust store 
 
 ## Curate your shuffle
 
-Open a local gallery to preview videos and save the IDs you want included:
+Select and save the videos you want in the gallery:
 
 ```sh
 uv run app.py --curate
 ```
 
-The gallery starts with downloadable aerials selected. It shows Apple's preview
-image for each aerial automatically and caches images locally after the first
-load. Cached preview images are refreshed after seven days. Use search,
-category, and selection-status filters to narrow the gallery. Click a preview
-image or card details to toggle selection; the centered play button starts the
-video. Cards show available categories, subcategories, IDs, and full-video
-sizes. Sizes are looked up from Apple for selected aerials and as other cards
-come into view; the selected count displays their combined size.
-The 720p or 1080p video is used when available; otherwise the 4K video is used.
-Video loading starts only after clicking play.
-Your selection is saved under
-`~/Library/Application Support/aerials-downloader/selection.json`.
-After saving, the gallery copies the appropriate `--sync` command to your
-clipboard and displays it so you can paste it into Terminal.
-
-Apply or restore that selection whenever macOS changes its aerial files:
+Then apply your selection:
 
 - **Tahoe (macOS 26+) or newer:** `uv run app.py --sync`
 - **Legacy macOS:** `sudo .venv/bin/python app.py --sync`
 
-Sync downloads selected videos into a private library, then installs APFS
-clones in macOS's aerial folder: selected IDs get their own videos, and
-unselected 4K IDs get clones of randomly chosen selected videos. This keeps
-using the built-in shuffle while preventing unwanted videos from playing.
-When the selection changes, sync reshuffles unselected IDs across the current
-selection; when it does not, valid existing mappings are kept.
-Before confirmation, sync reports the remaining download size (accounting for
-complete and partial files already in the library) and shows a combined
-progress bar for those downloads with its remaining time rounded to minutes
-or hours and minutes.
-Press Ctrl+C once to stop downloads; partial files are retained so the next
-sync can resume them.
-When unselected videos remain in the private library, sync offers to delete
-them and reports the disk space that would be freed. Partial downloads for
-unselected videos are included. Declining keeps them in the library.
-If the downloads and shuffle mappings are already up to date and there are no
-unselected library files to clean up, sync exits without asking for
-confirmation.
-Clones initially share disk blocks; macOS modifications can make them use more
-space. macOS may still replace these files, so run sync again to restore the
-selection and mappings. Sync asks before applying changes and separately before
-deleting unselected library videos. Add `--yes` to `--sync` to skip prompts and
-accept the cleanup.
+Press Ctrl+C to stop a download; run sync again to resume it.
 
 ## screenshot
 ![Alt text](/aerials-downloader.png?raw=true "aerials-downloader")
