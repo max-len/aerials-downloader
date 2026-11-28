@@ -99,6 +99,17 @@ class CurationTests(unittest.TestCase):
         )
         self.assertIn(".details { display: block; flex: 1;", page)
 
+    def test_gallery_selection_does_not_use_checkboxes(self):
+        assets = curation.get_gallery_assets(self.manifest)
+
+        page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
+
+        self.assertNotIn('checkbox.type = "checkbox"', page)
+        self.assertIn('document.createElement("button")', page)
+        self.assertIn("toggleSelection(item, card, details, previewSelection)", page)
+        self.assertNotIn("Click to add to shuffle", page)
+        self.assertNotIn("Selected · Click to remove", page)
+
     def test_command_f_focuses_gallery_search(self):
         assets = curation.get_gallery_assets(self.manifest)
 
@@ -119,10 +130,7 @@ class CurationTests(unittest.TestCase):
         self.assertIn("video.src = item.preview_url", page)
         self.assertIn("playVideoPreview(preview, item)", page)
         self.assertIn('previewSelection.className = "preview-select"', page)
-        self.assertIn(
-            'previewSelection?.addEventListener("click", () => checkbox.click())',
-            page,
-        )
+        self.assertIn("previewSelection?.addEventListener", page)
         self.assertIn("play.className = `preview-trigger", page)
         self.assertEqual(
             assets[0]["preview_url"],
@@ -178,8 +186,8 @@ class CurationTests(unittest.TestCase):
         self.assertIn("function markSelectionChanged()", page)
         self.assertIn("saveButton.disabled = saving", page)
         self.assertIn('fetch("/close"', page)
-        self.assertIn('document.createElement("label")', page)
-        self.assertIn('const choose = document.createElement("span");', page)
+        self.assertIn('document.createElement("button")', page)
+        self.assertIn("details.append(title, meta);", page)
         self.assertIn(
             'details.className = item.downloadable ? "details clickable" : "details";',
             page,

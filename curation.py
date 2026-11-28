@@ -302,16 +302,17 @@ article.selected { border-color: #0a84ff; box-shadow: 0 0 0 1px #0a84ff; }
   border: 0; border-radius: 50%; background: #0009; }
 .preview .preview-trigger:not(.has-image) { width: auto; height: auto; }
 .preview .preview-trigger.has-image::after { content: "▶"; color: white; }
-.details { display: block; flex: 1; padding: .75rem; }
+.details { display: block; flex: 1; width: 100%; padding: .75rem;
+  border: 0; background: transparent; color: inherit; font: inherit;
+  text-align: left; }
 .details.clickable { cursor: pointer; }
+.details:disabled { cursor: default; opacity: 1; }
 article.selected .details { background: #0a84ff; color: white; }
 .title { display: block; margin: 0 0 .3rem; padding: .5rem .65rem;
   border-radius: .35rem; font-weight: 650; }
 .meta { display: block; color: GrayText; font-size: .82rem;
   overflow-wrap: anywhere; }
 article.selected .meta { color: rgba(255, 255, 255, .85); }
-.choose { display: flex; gap: .5rem; align-items: flex-start; margin-top: .7rem; }
-.choose input { margin-top: .1rem; }
 .unavailable { color: #b66; }
 article.selected .unavailable { color: white; }
 </style>
@@ -319,8 +320,9 @@ article.selected .unavailable { color: white; }
 <body>
 <header>
   <h1>Choose your aerials</h1>
-  <p class="hint">Preview images appear automatically. Save the videos you want
-  in your shuffle; saving only changes your selection and does not sync files.</p>
+  <p class="hint">Select the videos you want in your shuffle, then click Save
+  selection. After saving, run the sync command in Terminal to apply your
+  changes.</p>
   <div class="filters">
     <input id="search" type="search" placeholder="Search name or ID (⌘F)"
       aria-keyshortcuts="Meta+F">
@@ -425,6 +427,30 @@ function createPreviewImage(item, alt) {
   return image;
 }
 
+function toggleSelection(item, card, details, previewSelection) {
+  if (!item.downloadable) return;
+  const isSelected = !selected.has(item.id);
+  if (isSelected) selected.add(item.id);
+  else selected.delete(item.id);
+  details.setAttribute("aria-pressed", String(isSelected));
+  details.setAttribute(
+    "aria-label",
+    isSelected
+      ? `Remove ${item.name} from shuffle`
+      : `Add ${item.name} to shuffle`
+  );
+  previewSelection?.setAttribute("aria-pressed", String(isSelected));
+  card.classList.toggle("selected", isSelected);
+  if (
+    (selectionFilter.value === "selected" && !isSelected) ||
+    (selectionFilter.value === "unselected" && isSelected)
+  ) {
+    card.remove();
+  }
+  updateCount();
+  markSelectionChanged();
+}
+
 function render() {
   gallery.replaceChildren();
   for (const item of visibleAssets()) {
@@ -468,8 +494,17 @@ function render() {
       preview.append(unavailable);
     }
 
-    const details = document.createElement("label");
+    const details = document.createElement("button");
+    details.type = "button";
     details.className = item.downloadable ? "details clickable" : "details";
+    details.disabled = !item.downloadable;
+    details.setAttribute("aria-pressed", String(selected.has(item.id)));
+    details.setAttribute(
+      "aria-label",
+      selected.has(item.id)
+        ? `Remove ${item.name} from shuffle`
+        : `Add ${item.name} to shuffle`
+    );
     const title = document.createElement("span");
     title.className = "title";
     title.textContent = item.name;
@@ -477,38 +512,13 @@ function render() {
     meta.className = "meta";
     const metadata = [...item.categories, ...item.subcategories];
     meta.textContent = `${metadata.join(" · ") || "Uncategorized"} · ${item.id}`;
-    const choose = document.createElement("span");
-    choose.className = "choose";
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = selected.has(item.id);
-    checkbox.disabled = !item.downloadable;
-    checkbox.setAttribute("aria-label", `Include ${item.name} in shuffle`);
-    checkbox.addEventListener("change", () => {
-      if (checkbox.checked) selected.add(item.id);
-      else selected.delete(item.id);
-      previewSelection?.setAttribute(
-        "aria-pressed",
-        String(checkbox.checked)
-      );
-      card.classList.toggle("selected", checkbox.checked);
-      if (
-        (selectionFilter.value === "selected" && !checkbox.checked) ||
-        (selectionFilter.value === "unselected" && checkbox.checked)
-      ) {
-        card.remove();
-      }
-      updateCount();
-      markSelectionChanged();
-    });
-    previewSelection?.addEventListener("click", () => checkbox.click());
-    const text = document.createElement("span");
-    text.textContent = item.downloadable
-      ? "Include in shuffle"
-      : "4K download unavailable";
-    if (!item.downloadable) text.className = "unavailable";
-    choose.append(checkbox, text);
-    details.append(title, meta, choose);
+    details.append(title, meta);
+    details.addEventListener("click", () =>
+      toggleSelection(item, card, details, previewSelection)
+    );
+    previewSelection?.addEventListener("click", () =>
+      toggleSelection(item, card, details, previewSelection)
+    );
     card.append(preview, details);
     gallery.append(card);
   }

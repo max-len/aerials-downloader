@@ -41,12 +41,11 @@ uv run app.py --curate
 The gallery starts with downloadable aerials selected. It shows Apple's preview
 image for each aerial automatically and caches images locally after the first
 load. Cached preview images are refreshed after seven days. Use search,
-category, and selection-status filters to narrow the gallery, then use
-checkboxes to adjust your selection. Cards show available categories and
-subcategories alongside each aerial's ID.
-Click a preview image to play its available video. The 720p or 1080p version
-is used when available; otherwise the 4K video is used. Video loading starts
-only after the click.
+category, and selection-status filters to narrow the gallery. Click a preview
+image or card details to toggle selection; the centered play button starts the
+video. Cards show available categories and subcategories alongside each ID.
+The 720p or 1080p video is used when available; otherwise the 4K video is used.
+Video loading starts only after clicking play.
 Your selection is saved under
 `~/Library/Application Support/aerials-downloader/selection.json`.
 After saving, the gallery copies the appropriate `--sync` command to your
