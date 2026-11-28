@@ -540,6 +540,111 @@ class CurationTests(unittest.TestCase):
         download.assert_not_called()
         self.assertIn("Nothing to sync", output.getvalue())
 
+    def test_sync_prompts_to_delete_unselected_library_files(self):
+        manifest = {
+            "categories": [],
+            "assets": [
+                {
+                    "id": asset_id,
+                    "accessibilityLabel": asset_id,
+                    "categories": [],
+                    "subcategories": [],
+                    "url-4K-SDR-240FPS": f"https://example.test/{asset_id}.mov",
+                }
+                for asset_id in ("selected", "unselected")
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selection_path = root / "selection.json"
+            library = root / "library"
+            managed = root / "managed"
+            state_path = root / "sync-state.json"
+            library.mkdir()
+            managed.mkdir()
+            curation.save_selection(selection_path, {"selected"})
+            (library / "selected.mov").write_bytes(b"selected")
+            unselected_file = library / "unselected.mov"
+            unselected_file.write_bytes(b"unselected")
+            partial_file = library / "unselected.mov.downloading"
+            partial_file.write_bytes(b"partial")
+            managed_file = managed / "selected.mov"
+            managed_file.write_bytes(b"selected")
+            selected_stat = managed_file.stat()
+            unselected_managed_file = managed / "unselected.mov"
+            unselected_managed_file.write_bytes(b"selected")
+            unselected_stat = unselected_managed_file.stat()
+            curation.save_sync_state(
+                state_path,
+                {
+                    "selected": {
+                        "source_id": "selected",
+                        "size": selected_stat.st_size,
+                        "inode": selected_stat.st_ino,
+                        "mtime_ns": selected_stat.st_mtime_ns,
+                    },
+                    "unselected": {
+                        "source_id": "selected",
+                        "size": unselected_stat.st_size,
+                        "inode": unselected_stat.st_ino,
+                        "mtime_ns": unselected_stat.st_mtime_ns,
+                    }
+                },
+            )
+            expected_space = app._format_size(
+                (
+                    unselected_file.stat().st_blocks
+                    + partial_file.stat().st_blocks
+                )
+                * 512
+            )
+            with (
+                mock.patch.object(
+                    curation, "selection_path", return_value=selection_path
+                ),
+                mock.patch.object(
+                    curation, "library_directory", return_value=library
+                ),
+                mock.patch.object(
+                    curation, "selection_state_path", return_value=state_path
+                ),
+                mock.patch.object(app, "AERIAL_FOLDER_PATH", str(managed)),
+                mock.patch.object(app, "IS_LEGACY", False),
+                mock.patch.object(
+                    app,
+                    "_build_download_plan",
+                    return_value={
+                        "selected": {
+                            "remote_size": 8,
+                            "remaining_size": 0,
+                        }
+                    },
+                ),
+                mock.patch.object(
+                    app, "start_download_of_aerials_list"
+                ) as download,
+                mock.patch(
+                    "builtins.input",
+                    return_value="y",
+                ) as prompt,
+            ):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    result = app.sync_curated_aerials(manifest)
+
+        self.assertTrue(result)
+        prompt.assert_called_once_with(
+            "Delete 1 unselected video from the private library and free up to "
+            f"{expected_space}? [y/N]: "
+        )
+        download.assert_not_called()
+        self.assertFalse(unselected_file.exists())
+        self.assertFalse(partial_file.exists())
+        self.assertIn(
+            f"up to {expected_space} of disk space reclaimed).",
+            output.getvalue(),
+        )
+
     def test_sync_still_prompts_when_mapping_needs_repair_without_downloads(self):
         manifest = {
             "categories": [],

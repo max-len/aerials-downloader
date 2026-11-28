@@ -7,6 +7,7 @@ import os
 import os.path
 import random
 import requests
+import stat
 import tqdm
 import platform
 import sqlite3
@@ -72,6 +73,54 @@ def _format_size(size):
             value = f"{size:.1f}" if unit != "B" else str(size)
             return f"{value} {unit}"
         size /= 1024
+
+
+def _unselected_library_files(assets, selected_ids, library_directory):
+    files = []
+    for asset in assets:
+        asset_id = asset["id"]
+        if (
+            not asset.get("url-4K-SDR-240FPS")
+            or asset_id in selected_ids
+            or not asset_id
+            or os.path.basename(asset_id) != asset_id
+        ):
+            continue
+        for suffix in (".mov", ".mov.downloading"):
+            path = os.path.join(library_directory, asset_id + suffix)
+            try:
+                file_stat = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(file_stat.st_mode):
+                allocated_size = getattr(file_stat, "st_blocks", None)
+                if allocated_size is None:
+                    allocated_size = file_stat.st_size
+                else:
+                    allocated_size *= 512
+                files.append((asset_id, path, allocated_size))
+    return files
+
+
+def _delete_unselected_library_files(files, assume_yes=False):
+    if not files:
+        return
+    video_count = len({asset_id for asset_id, _, _ in files})
+    freed_size = sum(size for _, _, size in files)
+    video_word = "video" if video_count == 1 else "videos"
+    prompt = (
+        f"Delete {video_count} unselected {video_word} from the private "
+        f"library and free up to {_format_size(freed_size)}? [y/N]: "
+    )
+    if not assume_yes and input(prompt).strip().lower() != "y":
+        print("Keeping unselected videos in the private library.")
+        return
+    for _, path, _ in files:
+        os.unlink(path)
+    print(
+        f"Deleted {video_count} unselected {video_word} from the private "
+        f"library (up to {_format_size(freed_size)} of disk space reclaimed)."
+    )
 
 
 def _format_remaining_time(seconds):
@@ -695,6 +744,9 @@ def sync_curated_aerials(data, assume_yes=False):
     downloads_needed = sum(
         item["remaining_size"] > 0 for item in download_plan.values()
     )
+    unselected_library_files = _unselected_library_files(
+        assets, selected_ids, os.fspath(library_directory)
+    )
 
     selected_by_id = {asset["id"]: asset for asset in selected_assets}
     sync_state_path = curation.selection_state_path()
@@ -735,10 +787,16 @@ def sync_curated_aerials(data, assume_yes=False):
             source_id,
         )
     ]
-    if not download_size and not files_to_sync:
+    if not download_size and not files_to_sync and not unselected_library_files:
         print(
             "Nothing to sync; selected videos and shuffle mappings are "
             "already up to date."
+        )
+        return True
+    if not download_size and not files_to_sync:
+        print("Selected videos and shuffle mappings are already up to date.")
+        _delete_unselected_library_files(
+            unselected_library_files, assume_yes=assume_yes
         )
         return True
 
@@ -809,6 +867,9 @@ def sync_curated_aerials(data, assume_yes=False):
             "Done. On Tahoe, close and reopen System Settings > Wallpaper "
             "(or Screen Saver) for the updated shuffle to appear."
         )
+    _delete_unselected_library_files(
+        unselected_library_files, assume_yes=assume_yes
+    )
     return True
 
 

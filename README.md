@@ -68,12 +68,17 @@ Before confirmation, sync reports the remaining download size (accounting for
 complete and partial files already in the library) and shows a combined
 progress bar for those downloads with its remaining time rounded to minutes
 or hours and minutes.
-If the downloads and shuffle mappings are already up to date, sync exits
-without asking for confirmation.
+When unselected videos remain in the private library, sync offers to delete
+them and reports the disk space that would be freed. Partial downloads for
+unselected videos are included. Declining keeps them in the library.
+If the downloads and shuffle mappings are already up to date and there are no
+unselected library files to clean up, sync exits without asking for
+confirmation.
 Clones initially share disk blocks; macOS modifications can make them use more
 space. macOS may still replace these files, so run sync again to restore the
-selection and mappings. The first run asks for confirmation; add `--yes` to
-`--sync` to skip it.
+selection and mappings. Sync asks before applying changes and separately before
+deleting unselected library videos. Add `--yes` to `--sync` to skip prompts and
+accept the cleanup.
 
 ## screenshot
 ![Alt text](/aerials-downloader.png?raw=true "aerials-downloader")
