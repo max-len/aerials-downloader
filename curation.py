@@ -457,7 +457,8 @@ function render() {
     title.textContent = item.name;
     const meta = document.createElement("span");
     meta.className = "meta";
-    meta.textContent = `${item.categories.join(", ") || "Uncategorized"} · ${item.id}`;
+    const metadata = [...item.categories, ...item.subcategories];
+    meta.textContent = `${metadata.join(" · ") || "Uncategorized"} · ${item.id}`;
     const choose = document.createElement("span");
     choose.className = "choose";
     const checkbox = document.createElement("input");

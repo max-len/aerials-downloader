@@ -77,6 +77,17 @@ class CurationTests(unittest.TestCase):
         self.assertIn("`/preview/${encodeURIComponent(item.id)}`", page)
         self.assertNotIn("https://example.test/night-sky.jpg", page)
 
+    def test_gallery_metadata_includes_subcategories(self):
+        assets = curation.get_gallery_assets(self.manifest)
+
+        page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
+
+        self.assertIn(
+            "const metadata = [...item.categories, ...item.subcategories];",
+            page,
+        )
+        self.assertIn('metadata.join(" · ")', page)
+
     def test_video_preview_loads_only_after_click(self):
         assets = curation.get_gallery_assets(self.manifest)
         page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
