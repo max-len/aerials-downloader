@@ -242,8 +242,17 @@ class CurationTests(unittest.TestCase):
             headers = {"Content-Type": "image/png"}
             content = b"fake png data"
 
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
             def raise_for_status(self):
                 return None
+
+            def iter_content(self, chunk_size):
+                yield self.content
 
         with tempfile.TemporaryDirectory() as directory:
             with (
@@ -266,7 +275,94 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(first, (b"fake png data", "image/png"))
         self.assertEqual(second, first)
         get.assert_called_once_with(
-            "https://example.test/preview.png", timeout=(5, 30)
+            "https://example.test/preview.png",
+            stream=True,
+            timeout=(5, 30),
+        )
+
+    def test_preview_cache_preserves_mime_type_without_url_extension(self):
+        class FakeResponse:
+            headers = {"Content-Type": "image/jpeg"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size):
+                yield b"jpeg data"
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                mock.patch.object(
+                    curation, "data_directory", return_value=Path(directory)
+                ),
+                mock.patch.object(
+                    curation.requests,
+                    "get",
+                    return_value=FakeResponse(),
+                ) as get,
+            ):
+                url = "https://example.test/preview"
+                first = curation._load_preview_image(url)
+                second = curation._load_preview_image(url)
+
+        self.assertEqual(first, (b"jpeg data", "image/jpeg"))
+        self.assertEqual(second, first)
+        get.assert_called_once()
+
+    def test_preview_download_stops_when_image_exceeds_size_limit(self):
+        chunks_read = 0
+
+        class FakeResponse:
+            headers = {"Content-Type": "image/png"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def raise_for_status(self):
+                return None
+
+            def iter_content(self, chunk_size):
+                nonlocal chunks_read
+                for _ in range(
+                    curation.MAX_PREVIEW_IMAGE_BYTES // chunk_size
+                ):
+                    chunks_read += 1
+                    yield b"x" * chunk_size
+                chunks_read += 1
+                yield b"x"
+
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                mock.patch.object(
+                    curation, "data_directory", return_value=Path(directory)
+                ),
+                mock.patch.object(
+                    curation.requests,
+                    "get",
+                    return_value=FakeResponse(),
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "Preview image is too large"
+                ):
+                    curation._load_preview_image(
+                        "https://example.test/preview.png"
+                    )
+
+        self.assertEqual(
+            chunks_read,
+            curation.MAX_PREVIEW_IMAGE_BYTES
+            // curation.PREVIEW_IMAGE_CHUNK_SIZE
+            + 1,
         )
 
     def test_preview_images_are_refetched_after_one_week(self):
@@ -274,8 +370,17 @@ class CurationTests(unittest.TestCase):
             headers = {"Content-Type": "image/png"}
             content = b"refreshed png data"
 
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
             def raise_for_status(self):
                 return None
+
+            def iter_content(self, chunk_size):
+                yield self.content
 
         with tempfile.TemporaryDirectory() as directory:
             with (
@@ -306,7 +411,9 @@ class CurationTests(unittest.TestCase):
         self.assertEqual(first, (b"refreshed png data", "image/png"))
         self.assertEqual(second, first)
         get.assert_called_once_with(
-            "https://example.test/preview.png", timeout=(5, 30)
+            "https://example.test/preview.png",
+            stream=True,
+            timeout=(5, 30),
         )
 
     def test_selection_persists_ids_and_ignores_removed_assets(self):

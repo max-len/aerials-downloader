@@ -17,7 +17,9 @@ import truststore
 
 FOUR_K_URL_KEY = "url-4K-SDR-240FPS"
 MAX_PREVIEW_IMAGE_BYTES = 8 * 1024 * 1024
+PREVIEW_IMAGE_CHUNK_SIZE = 64 * 1024
 PREVIEW_CACHE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+PREVIEW_CACHE_MAGIC = b"AERIAL-DOWNLOADER-PREVIEW-V1\n"
 
 
 def data_directory():
@@ -54,6 +56,35 @@ def _preview_cache_path(url):
     return data_directory() / "previews" / f"{digest}{extension}"
 
 
+def _read_cached_preview_image(cache_path):
+    with cache_path.open("rb") as file:
+        if file.read(len(PREVIEW_CACHE_MAGIC)) == PREVIEW_CACHE_MAGIC:
+            content_type_line = file.readline(1024)
+            if not content_type_line.endswith(b"\n"):
+                raise ValueError(f"Invalid cached preview metadata: {cache_path}")
+            try:
+                content_type = json.loads(content_type_line)
+            except json.JSONDecodeError as error:
+                raise ValueError(
+                    f"Invalid cached preview metadata: {cache_path}"
+                ) from error
+            if not isinstance(content_type, str) or not content_type.startswith(
+                "image/"
+            ):
+                raise ValueError(f"Invalid cached preview metadata: {cache_path}")
+        else:
+            file.seek(0)
+            content_type = mimetypes.guess_type(cache_path.name)[0]
+
+        content = file.read(MAX_PREVIEW_IMAGE_BYTES + 1)
+
+    if len(content) > MAX_PREVIEW_IMAGE_BYTES:
+        raise ValueError(f"Cached preview image is too large: {cache_path}")
+    if content_type is None:
+        return None
+    return content, content_type
+
+
 def _load_preview_image(url):
     cache_path = _preview_cache_path(url)
     if cache_path.is_file():
@@ -62,19 +93,32 @@ def _load_preview_image(url):
         except OSError:
             cache_age = PREVIEW_CACHE_MAX_AGE_SECONDS
         if cache_age < PREVIEW_CACHE_MAX_AGE_SECONDS:
-            content = cache_path.read_bytes()
-            if len(content) > MAX_PREVIEW_IMAGE_BYTES:
-                raise ValueError(f"Cached preview image is too large: {cache_path}")
-            return content, mimetypes.guess_type(cache_path.name)[0] or "image/png"
+            cached_image = _read_cached_preview_image(cache_path)
+            if cached_image is not None:
+                return cached_image
 
-    response = requests.get(url, timeout=(5, 30))
-    response.raise_for_status()
-    content_type = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
-    if not content_type.startswith("image/"):
-        raise ValueError(f"Preview URL returned non-image content: {content_type}")
-    content = response.content
-    if len(content) > MAX_PREVIEW_IMAGE_BYTES:
-        raise ValueError(f"Preview image is too large: {url}")
+    content = bytearray()
+    with requests.get(url, stream=True, timeout=(5, 30)) as response:
+        response.raise_for_status()
+        content_type = (
+            response.headers.get("Content-Type", "")
+            .split(";", 1)[0]
+            .strip()
+            .lower()
+        )
+        if not content_type.startswith("image/"):
+            raise ValueError(
+                f"Preview URL returned non-image content: {content_type}"
+            )
+        for chunk in response.iter_content(
+            chunk_size=PREVIEW_IMAGE_CHUNK_SIZE
+        ):
+            if not chunk:
+                continue
+            if len(content) + len(chunk) > MAX_PREVIEW_IMAGE_BYTES:
+                raise ValueError(f"Preview image is too large: {url}")
+            content.extend(chunk)
+    content = bytes(content)
 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_path = tempfile.mkstemp(
@@ -82,6 +126,8 @@ def _load_preview_image(url):
     )
     try:
         with os.fdopen(fd, "wb") as file:
+            file.write(PREVIEW_CACHE_MAGIC)
+            file.write(json.dumps(content_type).encode("utf-8") + b"\n")
             file.write(content)
             file.flush()
             os.fsync(file.fileno())
