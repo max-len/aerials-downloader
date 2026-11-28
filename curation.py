@@ -290,11 +290,13 @@ article.selected { border-color: #0a84ff; box-shadow: 0 0 0 1px #0a84ff; }
 .preview img, .preview video { width: 100%; height: 100%; object-fit: cover; }
 .preview button { color: white; background: #333; border: 1px solid #777;
   border-radius: .4rem; }
-.details { padding: .75rem; }
+.details { display: block; padding: .75rem; }
+.details.clickable { cursor: pointer; }
 article.selected .details { background: #0a84ff; color: white; }
-.title { margin: 0 0 .3rem; padding: .5rem .65rem; border-radius: .35rem;
-  font-weight: 650; }
-.meta { color: GrayText; font-size: .82rem; overflow-wrap: anywhere; }
+.title { display: block; margin: 0 0 .3rem; padding: .5rem .65rem;
+  border-radius: .35rem; font-weight: 650; }
+.meta { display: block; color: GrayText; font-size: .82rem;
+  overflow-wrap: anywhere; }
 article.selected .meta { color: rgba(255, 255, 255, .85); }
 .choose { display: flex; gap: .5rem; align-items: flex-start; margin-top: .7rem; }
 .choose input { margin-top: .1rem; }
@@ -425,20 +427,21 @@ function render() {
       preview.append(unavailable);
     }
 
-    const details = document.createElement("div");
-    details.className = "details";
-    const title = document.createElement("p");
+    const details = document.createElement("label");
+    details.className = item.downloadable ? "details clickable" : "details";
+    const title = document.createElement("span");
     title.className = "title";
     title.textContent = item.name;
-    const meta = document.createElement("div");
+    const meta = document.createElement("span");
     meta.className = "meta";
     meta.textContent = `${item.categories.join(", ") || "Uncategorized"} · ${item.id}`;
-    const label = document.createElement("label");
-    label.className = "choose";
+    const choose = document.createElement("span");
+    choose.className = "choose";
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = selected.has(item.id);
     checkbox.disabled = !item.downloadable;
+    checkbox.setAttribute("aria-label", `Include ${item.name} in shuffle`);
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) selected.add(item.id);
       else selected.delete(item.id);
@@ -457,8 +460,8 @@ function render() {
       ? "Include in shuffle"
       : "4K download unavailable";
     if (!item.downloadable) text.className = "unavailable";
-    label.append(checkbox, text);
-    details.append(title, meta, label);
+    choose.append(checkbox, text);
+    details.append(title, meta, choose);
     card.append(preview, details);
     gallery.append(card);
   }

@@ -105,6 +105,12 @@ class CurationTests(unittest.TestCase):
         self.assertIn("function markSelectionChanged()", page)
         self.assertIn("saveButton.disabled = saving", page)
         self.assertIn('fetch("/close"', page)
+        self.assertIn('document.createElement("label")', page)
+        self.assertIn('const choose = document.createElement("span");', page)
+        self.assertIn(
+            'details.className = item.downloadable ? "details clickable" : "details";',
+            page,
+        )
 
     def test_preview_images_are_cached_after_first_fetch(self):
         class FakeResponse:
