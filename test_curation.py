@@ -107,6 +107,12 @@ class CurationTests(unittest.TestCase):
         self.assertIn('video.preload = "none"', page)
         self.assertIn("video.src = item.preview_url", page)
         self.assertIn("playVideoPreview(preview, item)", page)
+        self.assertIn('previewSelection.className = "preview-select"', page)
+        self.assertIn(
+            'previewSelection?.addEventListener("click", () => checkbox.click())',
+            page,
+        )
+        self.assertIn("play.className = `preview-trigger", page)
         self.assertEqual(
             assets[0]["preview_url"],
             "https://example.test/preview.mov",

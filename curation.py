@@ -286,17 +286,21 @@ main { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr
   gap: 1rem; padding: 1rem 1.5rem; }
 article { overflow: hidden; border: 1px solid #8886; border-radius: .6rem; }
 article.selected { border-color: #0a84ff; box-shadow: 0 0 0 1px #0a84ff; }
-.preview { aspect-ratio: 16 / 9; background: #222; display: grid; place-items: center; }
+.preview { position: relative; aspect-ratio: 16 / 9; background: #222;
+  display: grid; place-items: center; }
 .preview img, .preview video { width: 100%; height: 100%; object-fit: cover; }
 .preview button { color: white; background: #333; border: 1px solid #777;
   border-radius: .4rem; }
-.preview .preview-trigger { width: 100%; height: 100%; padding: .5rem;
+.preview .preview-select { position: absolute; inset: 0; width: 100%; height: 100%;
+  padding: 0; border: 0; border-radius: 0; background: transparent; cursor: pointer; }
+.preview .preview-select:disabled { cursor: default; }
+.preview .preview-trigger { position: absolute; z-index: 1; top: 50%; left: 50%;
+  transform: translate(-50%, -50%); padding: .55rem .8rem;
   display: grid; place-items: center; cursor: pointer; }
-.preview .preview-trigger.has-image { position: relative; padding: 0;
-  border: 0; border-radius: 0; background: transparent; }
-.preview .preview-trigger img { width: 100%; height: 100%; object-fit: cover; }
-.preview .preview-trigger.has-image::after { content: "▶"; position: absolute;
-  padding: .55rem .8rem; border-radius: 50%; background: #0009; color: white; }
+.preview .preview-trigger.has-image { width: 3rem; height: 3rem; padding: 0;
+  border: 0; border-radius: 50%; background: #0009; }
+.preview .preview-trigger:not(.has-image) { width: auto; height: auto; }
+.preview .preview-trigger.has-image::after { content: "▶"; color: white; }
 .details { display: block; padding: .75rem; }
 .details.clickable { cursor: pointer; }
 article.selected .details { background: #0a84ff; color: white; }
@@ -406,7 +410,7 @@ function playVideoPreview(preview, item) {
   });
 }
 
-function createPreviewImage(preview, item, alt) {
+function createPreviewImage(item, alt) {
   const image = document.createElement("img");
   image.src = `/preview/${encodeURIComponent(item.id)}`;
   image.alt = alt;
@@ -415,7 +419,7 @@ function createPreviewImage(preview, item, alt) {
   image.addEventListener("error", () => {
     const unavailable = document.createElement("span");
     unavailable.textContent = "Preview image unavailable";
-    preview.replaceChildren(unavailable);
+    image.replaceWith(unavailable);
   }, { once: true });
   return image;
 }
@@ -427,25 +431,37 @@ function render() {
     card.classList.toggle("selected", selected.has(item.id));
     const preview = document.createElement("div");
     preview.className = "preview";
+    let previewSelection = null;
+    if (item.has_preview_image) {
+      previewSelection = document.createElement("button");
+      previewSelection.type = "button";
+      previewSelection.className = "preview-select";
+      previewSelection.disabled = !item.downloadable;
+      previewSelection.setAttribute(
+        "aria-label",
+        `Toggle selection for ${item.name}`
+      );
+      previewSelection.setAttribute(
+        "aria-pressed",
+        String(selected.has(item.id))
+      );
+      previewSelection.append(createPreviewImage(item, ""));
+      preview.append(previewSelection);
+    }
+
     if (item.preview_url) {
       const play = document.createElement("button");
       play.type = "button";
-      play.className = item.has_preview_image
-        ? "preview-trigger has-image"
-        : "preview-trigger";
+      play.className = `preview-trigger${item.has_preview_image ? " has-image" : ""}`;
       play.setAttribute("aria-label", `Play video preview of ${item.name}`);
       if (item.has_preview_image) {
-        play.append(createPreviewImage(preview, item, ""));
+        play.title = "Play video preview";
       } else {
         play.textContent = "Play video preview";
       }
       play.addEventListener("click", () => playVideoPreview(preview, item));
       preview.append(play);
-    } else if (item.has_preview_image) {
-      preview.append(
-        createPreviewImage(preview, item, `Preview of ${item.name}`)
-      );
-    } else {
+    } else if (!item.has_preview_image) {
       const unavailable = document.createElement("span");
       unavailable.textContent = "No preview available";
       preview.append(unavailable);
@@ -470,6 +486,10 @@ function render() {
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) selected.add(item.id);
       else selected.delete(item.id);
+      previewSelection?.setAttribute(
+        "aria-pressed",
+        String(checkbox.checked)
+      );
       card.classList.toggle("selected", checkbox.checked);
       if (
         (selectionFilter.value === "selected" && !checkbox.checked) ||
@@ -480,6 +500,7 @@ function render() {
       updateCount();
       markSelectionChanged();
     });
+    previewSelection?.addEventListener("click", () => checkbox.click());
     const text = document.createElement("span");
     text.textContent = item.downloadable
       ? "Include in shuffle"
