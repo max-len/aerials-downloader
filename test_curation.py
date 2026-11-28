@@ -2,6 +2,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -427,7 +428,8 @@ class CurationTests(unittest.TestCase):
         self.assertIn("{rate_fmt}", tqdm.call_args.kwargs["bar_format"])
         self.assertNotIn("{remaining}", tqdm.call_args.kwargs["bar_format"])
         self.assertNotIn("{elapsed}", tqdm.call_args.kwargs["bar_format"])
-        self.assertEqual(download.call_args.args[3:], (30, progress, 20))
+        self.assertEqual(download.call_args.args[3:6], (30, progress, 20))
+        self.assertFalse(download.call_args.args[6].is_set())
         progress.close.assert_called_once()
 
     def test_remaining_time_uses_whole_minutes_and_hours(self):
@@ -466,6 +468,76 @@ class CurationTests(unittest.TestCase):
         )
         per_video_progress.assert_not_called()
         get.assert_called_once()
+
+    def test_download_stops_between_chunks_and_keeps_partial_file(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [b"abc", b"def"]
+        progress = mock.Mock()
+        progress.format_dict = {"rate": 1.0, "total": 6, "n": 0}
+        cancellation_event = threading.Event()
+        progress.update.side_effect = lambda _: cancellation_event.set()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "video.mov.downloading"
+            with (
+                mock.patch.object(
+                    app.requests, "get", return_value=response
+                ) as get,
+                mock.patch.object(app.tqdm, "tqdm") as per_video_progress,
+            ):
+                completed = app.download_aerial(
+                    "https://example.test/video.mov",
+                    str(path),
+                    "Video",
+                    total_size=6,
+                    overall_progress=progress,
+                    cancellation_event=cancellation_event,
+                )
+            partial_data = path.read_bytes()
+
+        self.assertFalse(completed)
+        self.assertEqual(partial_data, b"abc")
+        self.assertEqual(
+            [call.args[0] for call in progress.update.call_args_list], [3]
+        )
+        self.assertEqual(get.call_args.kwargs["timeout"], (5, 30))
+        per_video_progress.assert_not_called()
+
+    def test_download_batch_signals_workers_on_keyboard_interrupt(self):
+        asset = {
+            "id": "selected",
+            "accessibilityLabel": "Selected",
+            "url-4K-SDR-240FPS": "https://example.test/selected.mov",
+        }
+        worker_started = threading.Event()
+        worker_cancellation_events = []
+
+        def wait_for_cancellation(*args):
+            cancellation_event = args[-1]
+            worker_cancellation_events.append(cancellation_event)
+            worker_started.set()
+            cancellation_event.wait(timeout=2)
+
+        def interrupt_after_worker_starts(_):
+            self.assertTrue(worker_started.wait(timeout=1))
+            raise KeyboardInterrupt
+
+        with (
+            mock.patch.object(
+                app, "download_aerials_parallel", side_effect=wait_for_cancellation
+            ),
+            mock.patch.object(
+                app, "as_completed", side_effect=interrupt_after_worker_starts
+            ),
+            tempfile.TemporaryDirectory() as directory,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            app.start_download_of_aerials_list(
+                [asset], destination_directory=directory
+            )
+
+        self.assertEqual(len(worker_cancellation_events), 1)
+        self.assertTrue(worker_cancellation_events[0].is_set())
 
     def test_sync_exits_when_downloads_and_mappings_are_up_to_date(self):
         manifest = {

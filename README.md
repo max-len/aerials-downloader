@@ -68,6 +68,8 @@ Before confirmation, sync reports the remaining download size (accounting for
 complete and partial files already in the library) and shows a combined
 progress bar for those downloads with its remaining time rounded to minutes
 or hours and minutes.
+Press Ctrl+C once to stop downloads; partial files are retained so the next
+sync can resume them.
 When unselected videos remain in the private library, sync offers to delete
 them and reports the disk space that would be freed. Partial downloads for
 unselected videos are included. Declining keeps them in the library.

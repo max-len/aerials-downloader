@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import truststore
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from iterfzf import iterfzf
@@ -235,6 +236,7 @@ def download_aerial(
     resume_pos: int = 0,
     total_size=None,
     overall_progress=None,
+    cancellation_event=None,
 ):
     """
     Download an aerial from a URL
@@ -247,14 +249,16 @@ def download_aerial(
         overall_progress: Optional progress bar shared by a batch download
 
     Returns:
-        None
+        True when complete, or False when cancelled.
 
     """
     total = total_size if total_size is not None else _remote_file_size(url)
 
     headers = {"Range": f"bytes={resume_pos}-"}
 
-    with requests.get(url, stream=True, headers=headers) as r:
+    with requests.get(
+        url, stream=True, headers=headers, timeout=(5, 30)
+    ) as r:
         r.raise_for_status()
 
         with open(file_path, "wb" if resume_pos == 0 else "ab") as f:
@@ -273,12 +277,17 @@ def download_aerial(
             if overall_progress is None:
                 with progress as pb:
                     for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
+                        if cancellation_event and cancellation_event.is_set():
+                            return False
                         f.write(chunk)
                         pb.update(len(chunk))
             else:
                 for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
+                    if cancellation_event and cancellation_event.is_set():
+                        return False
                     f.write(chunk)
                     _update_overall_progress(progress, len(chunk))
+    return True
 
 
 def update_sql():
@@ -334,6 +343,7 @@ def download_aerials_parallel(
     remote_size=None,
     overall_progress=None,
     planned_remaining_size=0,
+    cancellation_event=None,
 ):
     """
     Download a single aerial, resuming and retrying on network errors.
@@ -345,6 +355,8 @@ def download_aerials_parallel(
         None on success or skip, or an error string describing the failure.
     """
     if "url-4K-SDR-240FPS" not in aerial:
+        return None
+    if cancellation_event and cancellation_event.is_set():
         return None
 
     url = aerial["url-4K-SDR-240FPS"].replace("\\", "")
@@ -375,20 +387,27 @@ def download_aerials_parallel(
             os.replace(downloading_path, file_path)
             return None
     for attempt in range(1, max_retry + 1):
+        if cancellation_event and cancellation_event.is_set():
+            return None
         try:
             resume_pos = (
                 os.path.getsize(downloading_path)
                 if os.path.exists(downloading_path)
                 else 0
             )
-            download_aerial(
+            completed = download_aerial(
                 url,
                 downloading_path,
                 name,
                 resume_pos=resume_pos,
                 total_size=remote_size,
                 overall_progress=overall_progress,
+                cancellation_event=cancellation_event,
             )
+            if not completed or (
+                cancellation_event and cancellation_event.is_set()
+            ):
+                return None
             os.rename(downloading_path, file_path)
             return None
         except (ChunkedEncodingError, ProtocolError) as e:
@@ -606,6 +625,7 @@ def start_download_of_aerials_list(
     download_threads = int(os.environ.get("DOWNLOAD_THREADS", 1))
 
     errors = []
+    cancellation_event = threading.Event()
     total_download_size = (
         sum(item["remaining_size"] for item in download_plan.values())
         if download_plan is not None
@@ -626,33 +646,42 @@ def start_download_of_aerials_list(
     )
     if overall_progress:
         overall_progress.set_postfix_str("estimating...", refresh=False)
+    executor = ThreadPoolExecutor(max_workers=download_threads)
+    futures = []
     try:
-        with ThreadPoolExecutor(max_workers=download_threads) as executor:
-            futures = []
-            for aerial in _list:
-                item_plan = (
-                    download_plan.get(aerial["id"], {})
-                    if download_plan is not None
-                    else {}
+        for aerial in _list:
+            item_plan = (
+                download_plan.get(aerial["id"], {})
+                if download_plan is not None
+                else {}
+            )
+            futures.append(
+                executor.submit(
+                    download_aerials_parallel,
+                    aerial,
+                    MAX_RETRY,
+                    destination_directory,
+                    item_plan.get("remote_size"),
+                    overall_progress,
+                    item_plan.get("remaining_size", 0),
+                    cancellation_event,
                 )
-                futures.append(
-                    executor.submit(
-                        download_aerials_parallel,
-                        aerial,
-                        MAX_RETRY,
-                        destination_directory,
-                        item_plan.get("remote_size"),
-                        overall_progress,
-                        item_plan.get("remaining_size", 0),
-                    )
-                )
-            for future in as_completed(futures):
-                try:
-                    result = future.result()
-                except Exception as e:  # pragma: no cover - unexpected escape
-                    result = repr(e)
-                if result:
-                    errors.append(result)
+            )
+        for future in as_completed(futures):
+            try:
+                result = future.result()
+            except Exception as e:  # pragma: no cover - unexpected escape
+                result = repr(e)
+            if result:
+                errors.append(result)
+    except KeyboardInterrupt:
+        cancellation_event.set()
+        for future in futures:
+            future.cancel()
+        executor.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        executor.shutdown(wait=True)
     finally:
         if overall_progress:
             overall_progress.close()
@@ -959,4 +988,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print(
+            "\nInterrupted. Partial downloads were kept and can be resumed.",
+            file=sys.stderr,
+        )
+        raise SystemExit(130) from None
