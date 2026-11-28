@@ -88,6 +88,18 @@ class CurationTests(unittest.TestCase):
         )
         self.assertIn('metadata.join(" · ")', page)
 
+    def test_command_f_focuses_gallery_search(self):
+        assets = curation.get_gallery_assets(self.manifest)
+
+        page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
+
+        self.assertIn('placeholder="Search name or ID (⌘F)"', page)
+        self.assertIn('aria-keyshortcuts="Meta+F"', page)
+        self.assertIn('event.key.toLowerCase() === "f"', page)
+        self.assertIn("event.preventDefault();", page)
+        self.assertIn("search.focus();", page)
+        self.assertIn("search.select();", page)
+
     def test_video_preview_loads_only_after_click(self):
         assets = curation.get_gallery_assets(self.manifest)
         page = curation._gallery_html(assets, {"aerial-1"}, "test-token")

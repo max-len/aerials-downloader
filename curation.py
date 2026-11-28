@@ -317,7 +317,8 @@ article.selected .unavailable { color: white; }
   <p class="hint">Preview images appear automatically. Save the videos you want
   in your shuffle; saving only changes your selection and does not sync files.</p>
   <div class="filters">
-    <input id="search" type="search" placeholder="Search name or ID">
+    <input id="search" type="search" placeholder="Search name or ID (⌘F)"
+      aria-keyshortcuts="Meta+F">
     <select id="category"><option value="">All categories</option></select>
     <select id="selection-filter" aria-label="Filter by selection">
       <option value="all">All selection statuses</option>
@@ -498,6 +499,19 @@ function updateCount() {
 }
 
 search.addEventListener("input", render);
+document.addEventListener("keydown", event => {
+  if (
+    event.metaKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "f"
+  ) {
+    event.preventDefault();
+    search.focus();
+    search.select();
+  }
+});
 category.addEventListener("change", render);
 selectionFilter.addEventListener("change", render);
 document.getElementById("select-visible").addEventListener("click", () => {
