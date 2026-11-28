@@ -77,6 +77,39 @@ class CurationTests(unittest.TestCase):
         self.assertIn("`/preview/${encodeURIComponent(item.id)}`", page)
         self.assertNotIn("https://example.test/night-sky.jpg", page)
 
+    def test_video_preview_loads_only_after_click(self):
+        assets = curation.get_gallery_assets(self.manifest)
+        page = curation._gallery_html(assets, {"aerial-1"}, "test-token")
+
+        self.assertIn('video.preload = "none"', page)
+        self.assertIn("video.src = item.preview_url", page)
+        self.assertIn("playVideoPreview(preview, item)", page)
+        self.assertEqual(
+            assets[0]["preview_url"],
+            "https://example.test/preview.mov",
+        )
+
+        only_4k_asset = curation.get_gallery_assets(
+            {
+                "assets": [
+                    {
+                        "id": "only-4k",
+                        "previewImage": "https://example.test/preview.jpg",
+                        curation.FOUR_K_URL_KEY: "https://example.test/full.mov",
+                    }
+                ]
+            }
+        )
+        self.assertEqual(
+            only_4k_asset[0]["preview_url"],
+            "https://example.test/full.mov",
+        )
+        only_4k_page = curation._gallery_html(
+            only_4k_asset, set(), "test-token"
+        )
+        self.assertIn('item.has_preview_image', only_4k_page)
+        self.assertIn("playVideoPreview(preview, item)", only_4k_page)
+
     def test_gallery_has_selected_and_unselected_filters(self):
         assets = curation.get_gallery_assets(self.manifest)
 

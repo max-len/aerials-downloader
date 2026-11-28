@@ -290,6 +290,13 @@ article.selected { border-color: #0a84ff; box-shadow: 0 0 0 1px #0a84ff; }
 .preview img, .preview video { width: 100%; height: 100%; object-fit: cover; }
 .preview button { color: white; background: #333; border: 1px solid #777;
   border-radius: .4rem; }
+.preview .preview-trigger { width: 100%; height: 100%; padding: .5rem;
+  display: grid; place-items: center; cursor: pointer; }
+.preview .preview-trigger.has-image { position: relative; padding: 0;
+  border: 0; border-radius: 0; background: transparent; }
+.preview .preview-trigger img { width: 100%; height: 100%; object-fit: cover; }
+.preview .preview-trigger.has-image::after { content: "▶"; position: absolute;
+  padding: .55rem .8rem; border-radius: 50%; background: #0009; color: white; }
 .details { display: block; padding: .75rem; }
 .details.clickable { cursor: pointer; }
 article.selected .details { background: #0a84ff; color: white; }
@@ -385,6 +392,33 @@ function visibleAssets() {
   });
 }
 
+function playVideoPreview(preview, item) {
+  const video = document.createElement("video");
+  video.controls = true;
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "none";
+  video.src = item.preview_url;
+  preview.replaceChildren(video);
+  video.play().catch(() => {
+    status.textContent = "Preview could not be played.";
+  });
+}
+
+function createPreviewImage(preview, item, alt) {
+  const image = document.createElement("img");
+  image.src = `/preview/${encodeURIComponent(item.id)}`;
+  image.alt = alt;
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.addEventListener("error", () => {
+    const unavailable = document.createElement("span");
+    unavailable.textContent = "Preview image unavailable";
+    preview.replaceChildren(unavailable);
+  }, { once: true });
+  return image;
+}
+
 function render() {
   gallery.replaceChildren();
   for (const item of visibleAssets()) {
@@ -392,35 +426,24 @@ function render() {
     card.classList.toggle("selected", selected.has(item.id));
     const preview = document.createElement("div");
     preview.className = "preview";
-    if (item.has_preview_image) {
-      const image = document.createElement("img");
-      image.src = `/preview/${encodeURIComponent(item.id)}`;
-      image.alt = `Preview of ${item.name}`;
-      image.loading = "lazy";
-      image.decoding = "async";
-      image.addEventListener("error", () => {
-        const unavailable = document.createElement("span");
-        unavailable.textContent = "Preview image unavailable";
-        preview.replaceChildren(unavailable);
-      }, { once: true });
-      preview.append(image);
-    } else if (item.preview_url) {
+    if (item.preview_url) {
       const play = document.createElement("button");
       play.type = "button";
-      play.textContent = "Load video preview";
-      play.addEventListener("click", () => {
-        const video = document.createElement("video");
-        video.controls = true;
-        video.muted = true;
-        video.playsInline = true;
-        video.preload = "none";
-        video.src = item.preview_url;
-        preview.replaceChildren(video);
-        video.play().catch(() => {
-          status.textContent = "Preview could not be played.";
-        });
-      });
+      play.className = item.has_preview_image
+        ? "preview-trigger has-image"
+        : "preview-trigger";
+      play.setAttribute("aria-label", `Play video preview of ${item.name}`);
+      if (item.has_preview_image) {
+        play.append(createPreviewImage(preview, item, ""));
+      } else {
+        play.textContent = "Play video preview";
+      }
+      play.addEventListener("click", () => playVideoPreview(preview, item));
       preview.append(play);
+    } else if (item.has_preview_image) {
+      preview.append(
+        createPreviewImage(preview, item, `Preview of ${item.name}`)
+      );
     } else {
       const unavailable = document.createElement("span");
       unavailable.textContent = "No preview available";
