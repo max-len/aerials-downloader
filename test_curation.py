@@ -87,6 +87,22 @@ class CurationTests(unittest.TestCase):
         self.assertIn('<option value="unselected">Unselected only</option>', page)
         self.assertIn('selectionFilter.addEventListener("change", render)', page)
 
+    def test_gallery_copies_and_shows_platform_sync_command_after_save(self):
+        assets = curation.get_gallery_assets(self.manifest)
+        sync_command = "sudo .venv/bin/python app.py --sync"
+
+        page = curation._gallery_html(
+            assets,
+            {"aerial-1"},
+            "test-token",
+            sync_command=sync_command,
+        )
+
+        self.assertIn(f'const syncCommand = "{sync_command}";', page)
+        self.assertIn("navigator.clipboard.writeText(syncCommand)", page)
+        self.assertIn("Sync command copied to clipboard", page)
+        self.assertIn("Run this in Terminal now", page)
+
     def test_preview_images_are_cached_after_first_fetch(self):
         class FakeResponse:
             headers = {"Content-Type": "image/png"}

@@ -240,7 +240,9 @@ def save_sync_state(path, files):
         raise
 
 
-def _gallery_html(assets, selected_ids, token):
+def _gallery_html(
+    assets, selected_ids, token, sync_command="uv run app.py --sync"
+):
     browser_assets = []
     for asset in assets:
         browser_asset = {
@@ -255,6 +257,12 @@ def _gallery_html(assets, selected_ids, token):
         .replace(">", "\\u003e")
     )
     token_json = json.dumps(token)
+    sync_command_json = (
+        json.dumps(sync_command)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
     return (
         """<!doctype html>
 <html lang="en">
@@ -319,6 +327,7 @@ article.selected .unavailable { color: white; }
 <script>
 const assets = JSON.parse(document.getElementById("asset-data").textContent);
 const token = __TOKEN__;
+const syncCommand = __SYNC_COMMAND__;
 const selected = new Set(__SELECTED__);
 const gallery = document.getElementById("gallery");
 const search = document.getElementById("search");
@@ -450,6 +459,12 @@ document.getElementById("clear-visible").addEventListener("click", () => {
 });
 document.getElementById("save").addEventListener("click", async () => {
   status.textContent = "Saving…";
+  const clipboardCopy = navigator.clipboard
+    ? navigator.clipboard.writeText(syncCommand).then(
+        () => true,
+        () => false
+      )
+    : Promise.resolve(false);
   try {
     const response = await fetch("/save", {
       method: "POST",
@@ -458,7 +473,10 @@ document.getElementById("save").addEventListener("click", async () => {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Could not save selection.");
-    status.textContent = `${result.count} videos saved. You can close this tab and run sync.`;
+    const copied = await clipboardCopy;
+    status.textContent = copied
+      ? `${result.count} videos saved. Sync command copied to clipboard; paste it into Terminal now: ${syncCommand}`
+      : `${result.count} videos saved. Run this in Terminal now: ${syncCommand} (automatic clipboard copy was unavailable.)`;
     document.getElementById("save").disabled = true;
   } catch (error) {
     status.textContent = error.message;
@@ -470,11 +488,12 @@ render();
 </html>"""
         .replace("__ASSETS_JSON__", assets_json)
         .replace("__TOKEN__", token_json)
+        .replace("__SYNC_COMMAND__", sync_command_json)
         .replace("__SELECTED__", json.dumps(sorted(selected_ids)))
     )
 
 
-def open_gallery(data):
+def open_gallery(data, sync_command):
     assets = get_gallery_assets(data)
     if not assets:
         raise ValueError("The manifest contains no aerial assets.")
@@ -508,7 +527,7 @@ def open_gallery(data):
                 return
             request_path = urlparse(self.path).path
             if request_path == "/":
-                page = _gallery_html(assets, selected_ids, token)
+                page = _gallery_html(assets, selected_ids, token, sync_command)
                 self._respond(200, page, "text/html")
                 return
             if request_path.startswith("/preview/"):

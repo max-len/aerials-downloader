@@ -627,7 +627,15 @@ def main():
 
     if args.curate:
         print(f"Loading Aerials list{' (pre-Tahoe)' if IS_LEGACY else ''}")
-        curation.open_gallery(load_manifest(JSON_FILE_PATH))
+        sync_command = (
+            "sudo .venv/bin/python app.py --sync"
+            if IS_LEGACY
+            else "uv run app.py --sync"
+        )
+        curation.open_gallery(
+            load_manifest(JSON_FILE_PATH),
+            sync_command=sync_command,
+        )
         return
 
     # Verify TLS against the OS trust store (macOS Keychain) so downloads work

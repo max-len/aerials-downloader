@@ -45,6 +45,8 @@ category, and selection-status filters to narrow the gallery, then use
 checkboxes to adjust your selection.
 Your selection is saved under
 `~/Library/Application Support/aerials-downloader/selection.json`.
+After saving, the gallery copies the appropriate `--sync` command to your
+clipboard and displays it so you can paste it into Terminal.
 
 Apply or restore that selection whenever macOS changes its aerial files:
 
