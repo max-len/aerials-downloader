@@ -388,8 +388,8 @@ article.selected .unavailable { color: white; }
 <header>
   <h1>Choose your aerials</h1>
   <p class="hint">Select the videos you want in your shuffle, then click Save
-  selection. After saving, run the sync command in Terminal to apply your
-  changes.</p>
+  selection. After saving, paste the copied sync command into Terminal to
+  apply your changes.</p>
   <div class="filters">
     <input id="search" type="search" placeholder="Search name or ID (⌘F)"
       aria-keyshortcuts="Meta+F">
@@ -740,8 +740,8 @@ saveButton.addEventListener("click", async () => {
     lastSavedSelection = requestedSelection;
     const copied = await clipboardCopy;
     const savedMessage = copied
-      ? `${result.count} videos saved. Sync command copied to clipboard; paste it into Terminal now: ${syncCommand}`
-      : `${result.count} videos saved. Run this in Terminal now: ${syncCommand} (automatic clipboard copy was unavailable.)`;
+      ? `${result.count} videos saved. Sync command copied to clipboard: ${syncCommand}`
+      : `${result.count} videos saved. Automatic clipboard copy was unavailable. Run: ${syncCommand}`;
     status.textContent = selectionKey(selected) === requestedSelection
       ? savedMessage
       : `${savedMessage} The selection changed while saving; save again to apply those changes.`;

@@ -7,6 +7,7 @@ import os
 import os.path
 import random
 import requests
+import shlex
 import stat
 import tqdm
 import platform
@@ -952,10 +953,15 @@ def main():
 
     if args.curate:
         print(f"Loading Aerials list{' (pre-Tahoe)' if IS_LEGACY else ''}")
+        project_directory = os.path.dirname(os.path.realpath(__file__))
+        quoted_project_directory = shlex.quote(project_directory)
+        app_path = os.path.join(project_directory, "app.py")
+        quoted_app_path = shlex.quote(app_path)
         sync_command = (
-            "sudo .venv/bin/python app.py --sync"
+            f"sudo {shlex.quote(os.path.join(project_directory, '.venv/bin/python'))} "
+            f"{quoted_app_path} --sync"
             if IS_LEGACY
-            else "uv run app.py --sync"
+            else f"uv run --project {quoted_project_directory} {quoted_app_path} --sync"
         )
         curation.open_gallery(
             load_manifest(JSON_FILE_PATH),
